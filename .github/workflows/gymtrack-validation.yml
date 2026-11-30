@@ -1,5 +1,5 @@
 name: Gymtrack validation
-run-name: Gymtrack · ${{ inputs.source_ref }} · ${{ inputs.source_sha }} · browser ×${{ inputs.browser_shards }}
+run-name: Gymtrack · ${{ inputs.source_ref }} · ${{ inputs.source_sha }} · ${{ inputs.validation_profile }} · browser ×${{ inputs.browser_shards }}
 
 on:
   workflow_dispatch:
@@ -12,6 +12,11 @@ on:
         description: Full SHA at the tip of that branch
         required: true
         type: string
+      validation_profile:
+        description: Full standalone validation or the GitHub Actions and Blacksmith share
+        default: full
+        type: choice
+        options: [full, shared]
       browser_shards:
         description: Run Member browser as one job or four isolated shards
         default: '1'
@@ -25,7 +30,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: gymtrack-${{ inputs.source_ref }}-${{ inputs.source_sha }}
+  group: gymtrack-${{ inputs.source_ref }}-${{ inputs.source_sha }}-${{ inputs.validation_profile }}
   cancel-in-progress: false
 
 defaults:
@@ -45,6 +50,7 @@ jobs:
         env:
           SOURCE_REF: ${{ inputs.source_ref }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           BROWSER_SHARDS: ${{ inputs.browser_shards }}
         run: |
           [[ "$SOURCE_REF" == refs/heads/* ]]
@@ -56,10 +62,19 @@ jobs:
               exit 1
               ;;
           esac
-          checks='["web-validation","api-unit-validation","api-e2e-validation","delivery-validation","database-validation","member-browser-validation"]'
-          case "$SOURCE_REF" in
-            refs/heads/develop|refs/heads/main) ;;
-            *) checks="$(jq -c '. + ["candidate-catalog"]' <<< "$checks")" ;;
+          case "$VALIDATION_PROFILE" in
+            shared)
+              [[ "$BROWSER_SHARDS" == 4 && "${{ inputs.report_status }}" == false ]]
+              checks='["web-validation","api-unit-validation","database-validation","member-browser-validation"]'
+              ;;
+            full)
+              checks='["web-validation","api-unit-validation","api-e2e-validation","delivery-validation","database-validation","member-browser-validation"]'
+              case "$SOURCE_REF" in
+                refs/heads/develop|refs/heads/main) ;;
+                *) checks="$(jq -c '. + ["candidate-catalog"]' <<< "$checks")" ;;
+              esac
+              ;;
+            *) exit 1 ;;
           esac
           [[ "$BROWSER_SHARDS" == 1 || "$BROWSER_SHARDS" == 4 ]]
           matrix="$(jq -c --argjson total "$BROWSER_SHARDS" '
@@ -73,7 +88,7 @@ jobs:
 
   report-start:
     needs: plan
-    if: inputs.report_status
+    if: inputs.validation_profile == 'full' && inputs.report_status
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: gitlab-status
@@ -105,7 +120,7 @@ jobs:
     needs: [plan, report-start]
     if: always() && !cancelled() && needs.plan.result == 'success' && (needs.report-start.result == 'success' || needs.report-start.result == 'skipped')
     name: ${{ matrix.total == 4 && format('{0} ({1}/4)', matrix.check, matrix.shard) || matrix.check }}
-    runs-on: ${{ matrix.check == 'member-browser-validation' && 'blacksmith-4vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    runs-on: ${{ (inputs.validation_profile == 'shared' && contains(fromJSON('["web-validation","api-unit-validation"]'), matrix.check) && 'ubuntu-latest') || (matrix.check == 'member-browser-validation' && 'blacksmith-4vcpu-ubuntu-2604') || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 65
     environment: gitlab-checkout
     defaults:
