@@ -39,7 +39,7 @@ defaults:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/ci/four-shard-pilot' && !inputs.report_status)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
