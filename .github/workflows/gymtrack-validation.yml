@@ -215,6 +215,8 @@ jobs:
 
       - name: Prepare the privacy-safe browser receipt
         if: always() && matrix.check == 'member-browser-validation'
+        env:
+          CIRCLE_SHA1: ${{ inputs.source_sha }}
         run: |
           if [[ -d /tmp/member-browser-artifacts ]]; then
             node scripts/qa/public-receipt.mjs /tmp/member-browser-artifacts /tmp/member-browser-public
