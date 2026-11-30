@@ -98,6 +98,9 @@ jobs:
     runs-on: ${{ matrix.check == 'member-browser-validation' && 'blacksmith-4vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 65
     environment: gitlab-checkout
+    defaults:
+      run:
+        working-directory: app-source
     container:
       image: ${{ contains(fromJSON('["database-validation","member-browser-validation","candidate-catalog"]'), matrix.check) && 'postgres:17.11-bookworm' || 'node:24.18.0-bookworm' }}
     strategy:
@@ -106,12 +109,14 @@ jobs:
         check: ${{ fromJSON(needs.plan.outputs.checks) }}
     steps:
       - name: Install PostgreSQL image prerequisites
+        working-directory: .
         if: matrix.check == 'database-validation' || matrix.check == 'member-browser-validation' || matrix.check == 'candidate-catalog'
         run: |
           apt-get update -qq
           apt-get install -y -qq git openssh-client ca-certificates curl xz-utils openssl
 
       - name: Fetch and verify GitLab source
+        working-directory: .
         env:
           SOURCE_REF: ${{ inputs.source_ref || 'refs/heads/develop' }}
           SOURCE_SHA: ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
@@ -122,6 +127,8 @@ jobs:
             echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
             exit 1
           fi
+          mkdir app-source
+          cd app-source
           git init --quiet
           git remote add origin https://gitlab.com/trackgym101/gymsas.git
           auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
@@ -280,7 +287,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate-catalog
-          path: scripts/db/catalogs/*.json
+          path: app-source/scripts/db/catalogs/*.json
           if-no-files-found: error
 
   validation-gate:
