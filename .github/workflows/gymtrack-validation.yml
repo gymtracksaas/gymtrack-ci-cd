@@ -1,11 +1,7 @@
 name: Gymtrack validation
-run-name: Gymtrack · ${{ inputs.source_ref || 'refs/heads/develop' }} · ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+run-name: Gymtrack · ${{ inputs.source_ref }} · ${{ inputs.source_sha }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/gymtrack-validation.yml'
   workflow_dispatch:
     inputs:
       source_ref:
@@ -24,7 +20,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: gymtrack-${{ inputs.source_ref || 'refs/heads/develop' }}-${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+  group: gymtrack-${{ inputs.source_ref }}-${{ inputs.source_sha }}
   cancel-in-progress: false
 
 defaults:
@@ -42,8 +38,8 @@ jobs:
       - name: Validate the GitLab revision and select checks
         id: route
         env:
-          SOURCE_REF: ${{ inputs.source_ref || 'refs/heads/develop' }}
-          SOURCE_SHA: ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           [[ "$SOURCE_REF" == refs/heads/* ]]
           git check-ref-format "$SOURCE_REF"
@@ -70,8 +66,8 @@ jobs:
     steps:
       - name: Mark the exact GitLab revision as running
         env:
-          SOURCE_REF: ${{ inputs.source_ref || 'refs/heads/develop' }}
-          SOURCE_SHA: ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
           STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
         run: |
           test -n "$STATUS_TOKEN" || { echo 'Set GITLAB_STATUS_TOKEN in the gitlab-status environment.' >&2; exit 1; }
@@ -100,6 +96,7 @@ jobs:
     environment: gitlab-checkout
     defaults:
       run:
+        shell: bash
         working-directory: app-source
     container:
       image: ${{ contains(fromJSON('["database-validation","member-browser-validation","candidate-catalog"]'), matrix.check) && 'postgres:17.11-bookworm' || 'node:24.18.0-bookworm' }}
@@ -118,8 +115,8 @@ jobs:
       - name: Fetch and verify GitLab source
         working-directory: .
         env:
-          SOURCE_REF: ${{ inputs.source_ref || 'refs/heads/develop' }}
-          SOURCE_SHA: ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
           GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
           GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
         run: |
@@ -311,8 +308,8 @@ jobs:
     steps:
       - name: Publish the final status for the exact GitLab revision
         env:
-          SOURCE_REF: ${{ inputs.source_ref || 'refs/heads/develop' }}
-          SOURCE_SHA: ${{ inputs.source_sha || '6d0f28fc9a9596ee930208cdddc794ad3cc3c33a' }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
           STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
           GATE_RESULT: ${{ needs.validation-gate.result }}
         run: |
@@ -337,61 +334,3 @@ jobs:
           done
           echo 'GitLab commit status remained locked.' >&2
           exit 1
-
-  pilot-start:
-    needs: plan
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      statuses: write
-    steps:
-      - name: Record the pilot result on GitHub
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GATE_RESULT: ''
-        run: |
-          state=pending
-          description="Blacksmith pilot started"
-          if [[ "$GATE_RESULT" == success ]]; then
-            state=success
-            description='Blacksmith validation gate passed'
-          fi
-          if [[ "$GATE_RESULT" == cancelled ]]; then
-            state=error
-            description='Blacksmith validation was canceled'
-          fi
-          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-            -f state="$state" -f context='Gymtrack / Blacksmith pilot' \
-            -f description="$description" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --silent
-
-  pilot-finish:
-    needs: [pilot-start, validation-gate]
-    if: always() && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      statuses: write
-    steps:
-      - name: Record the pilot result on GitHub
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GATE_RESULT: ${{ needs.validation-gate.result }}
-        run: |
-          state=failure
-          description="Blacksmith validation gate failed"
-          if [[ "$GATE_RESULT" == success ]]; then
-            state=success
-            description='Blacksmith validation gate passed'
-          fi
-          if [[ "$GATE_RESULT" == cancelled ]]; then
-            state=error
-            description='Blacksmith validation was canceled'
-          fi
-          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-            -f state="$state" -f context='Gymtrack / Blacksmith pilot' \
-            -f description="$description" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --silent
