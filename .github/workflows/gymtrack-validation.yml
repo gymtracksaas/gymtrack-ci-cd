@@ -1,0 +1,328 @@
+name: Gymtrack validation
+run-name: Gymtrack · ${{ inputs.source_ref }} · ${{ inputs.source_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: GitLab branch ref, for example refs/heads/develop
+        required: true
+        type: string
+      source_sha:
+        description: Full SHA at the tip of that branch
+        required: true
+        type: string
+      report_status:
+        description: Publish the validation status to GitLab after cutover approval
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: gymtrack-${{ inputs.source_ref }}-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.route.outputs.checks }}
+    steps:
+      - name: Validate the GitLab revision and select checks
+        id: route
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          [[ "$SOURCE_REF" == refs/heads/* ]]
+          git check-ref-format "$SOURCE_REF"
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_SHA" != 0000000000000000000000000000000000000000 ]]
+          case "$SOURCE_REF" in
+            refs/heads/ops/delivery-policy|refs/heads/ops/delivery-state)
+              echo 'This branch is reserved for delivery controls.' >&2
+              exit 1
+              ;;
+          esac
+          checks='["web-validation","api-unit-validation","api-e2e-validation","delivery-validation","database-validation","member-browser-validation"]'
+          case "$SOURCE_REF" in
+            refs/heads/develop|refs/heads/main) ;;
+            *) checks="$(jq -c '. + ["candidate-catalog"]' <<< "$checks")" ;;
+          esac
+          printf 'checks=%s\n' "$checks" >> "$GITHUB_OUTPUT"
+
+  report-start:
+    needs: plan
+    if: inputs.report_status
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gitlab-status
+    steps:
+      - name: Mark the exact GitLab revision as running
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
+        run: |
+          test -n "$STATUS_TOKEN" || { echo 'Set GITLAB_STATUS_TOKEN in the gitlab-status environment.' >&2; exit 1; }
+          for attempt in 1 2 3; do
+            code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
+              --request POST --header "PRIVATE-TOKEN: $STATUS_TOKEN" \
+              --data-urlencode "state=running" --data-urlencode 'name=Blacksmith / Gymtrack validation' \
+              --data-urlencode "ref=${SOURCE_REF#refs/heads/}" \
+              --data-urlencode "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              "https://gitlab.com/api/v4/projects/86933795/statuses/$SOURCE_SHA")"
+            case "$code" in
+              201) exit 0 ;;
+              409) sleep "$attempt" ;;
+              *) printf 'GitLab rejected the commit status (HTTP %s).\n' "$code" >&2; exit 1 ;;
+            esac
+          done
+          echo 'GitLab commit status remained locked.' >&2
+          exit 1
+
+  validate:
+    needs: [plan, report-start]
+    if: always() && !cancelled() && needs.plan.result == 'success' && (needs.report-start.result == 'success' || needs.report-start.result == 'skipped')
+    name: ${{ matrix.check }}
+    runs-on: ${{ matrix.check == 'member-browser-validation' && 'blacksmith-4vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    container:
+      image: ${{ contains(fromJSON('["database-validation","member-browser-validation","candidate-catalog"]'), matrix.check) && 'postgres:17.11-bookworm' || 'node:24.18.0-bookworm' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    steps:
+      - name: Install PostgreSQL image prerequisites
+        if: matrix.check == 'database-validation' || matrix.check == 'member-browser-validation' || matrix.check == 'candidate-catalog'
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git openssh-client ca-certificates curl xz-utils openssl
+
+      - name: Fetch and verify GitLab source
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_READ_USER: ${{ secrets.GITLAB_READ_USER }}
+          GITLAB_READ_TOKEN: ${{ secrets.GITLAB_READ_TOKEN }}
+        run: |
+          if [[ -z "$GITLAB_READ_USER" || -z "$GITLAB_READ_TOKEN" ]]; then
+            echo 'Set GITLAB_READ_USER and GITLAB_READ_TOKEN in the gitlab-checkout environment.' >&2
+            exit 1
+          fi
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_READ_USER" "$GITLAB_READ_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_READ_USER GITLAB_READ_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+
+      - name: Install pinned Node and pnpm
+        run: |
+          if ! command -v node >/dev/null; then
+            bash scripts/ci/install-node.sh
+          fi
+          test "$(node --version)" = v24.18.0
+          corepack enable
+          corepack prepare pnpm@11.15.0 --activate
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
+
+      - name: Validate web
+        if: matrix.check == 'web-validation'
+        run: pnpm check:web
+
+      - name: Validate API units and build
+        if: matrix.check == 'api-unit-validation'
+        run: |
+          pnpm lint:api
+          pnpm typecheck:api
+          pnpm test:api
+          pnpm build:api
+
+      - name: Validate API HTTP
+        if: matrix.check == 'api-e2e-validation'
+        run: pnpm test:e2e:api
+
+      - name: Validate delivery scripts and migration history
+        if: matrix.check == 'delivery-validation'
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq python3-yaml
+          pnpm check:contract
+          pnpm test:delivery
+          node scripts/db/check-history.mjs --prefetched develop main
+
+      - name: Validate disposable PostgreSQL
+        if: matrix.check == 'database-validation'
+        run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
+
+      - name: Upload PostgreSQL acceptance log
+        if: always() && matrix.check == 'database-validation'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: database-validation
+          path: /tmp/isolated-acceptance.log
+
+      - name: Validate the Member browser journey
+        if: matrix.check == 'member-browser-validation'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/playwright-browsers
+        run: |
+          test -x /usr/lib/postgresql/17/bin/initdb
+          test -x /usr/lib/postgresql/17/bin/pg_ctl
+          test -x /usr/lib/postgresql/17/bin/psql
+          timeout --signal=TERM --kill-after=30s 25m env DEBIAN_FRONTEND=noninteractive \
+            pnpm exec playwright install --with-deps chromium </dev/null
+          node -e "const {chromium}=require('@playwright/test'); (async()=>{const browser=await chromium.launch(); await browser.close();})().catch(error=>{console.error(error);process.exitCode=1;});"
+          install -d -o postgres -g postgres /tmp/member-browser-home /tmp/member-browser-artifacts
+          pnpm lint:e2e
+          pnpm typecheck:e2e
+          chown -R postgres:postgres "$PWD"
+          runuser -u postgres -- env HOME=/tmp/member-browser-home \
+            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            E2E_ARTIFACT_ROOT=/tmp/member-browser-artifacts \
+            timeout --signal=TERM --kill-after=30s 45m bash tests/e2e/member-permissions/run.sh
+
+      - name: Prepare the privacy-safe browser receipt
+        if: always() && matrix.check == 'member-browser-validation'
+        run: |
+          if [[ -d /tmp/member-browser-artifacts ]]; then
+            node scripts/qa/public-receipt.mjs /tmp/member-browser-artifacts /tmp/member-browser-public
+          fi
+
+      - name: Upload the privacy-safe browser receipt
+        if: always() && matrix.check == 'member-browser-validation'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: member-browser-validation
+          path: /tmp/member-browser-public
+
+      - name: Generate and verify candidate catalogs
+        if: matrix.check == 'candidate-catalog'
+        run: |
+          chown -R postgres:postgres "$PWD"
+          runuser -u postgres -- node scripts/db/regenerate-candidate-catalogs.mjs
+          runuser -u postgres -- git --no-pager diff --stat -- scripts/db/catalogs || true
+          candidate=scripts/db/catalogs/20261019200000.json
+          if runuser -u postgres -- git diff --quiet -- "$candidate" \
+            && runuser -u postgres -- git ls-files --error-unmatch -- "$candidate" >/dev/null 2>&1; then
+            printf 'The generator produced no new candidate for this version; nothing to verify.\n'
+          else
+            runuser -u postgres -- node scripts/db/verify-candidate-catalog.mjs \
+              "$candidate" \
+              scripts/db/catalogs/20261019180000.json \
+              supabase/migrations/20261019200000_membership_permissions.sql
+          fi
+          candidate=scripts/db/catalogs/20261019230000.json
+          if [ -f "$candidate" ]; then
+            runuser -u postgres -- node scripts/db/verify-approval-candidate-catalog.mjs \
+              "$candidate" \
+              scripts/db/catalogs/20261019220000.json \
+              supabase/migrations/20261019230000_provisioning_operations.sql
+          else
+            printf 'The approval candidate was not generated on this branch; nothing to verify.\n'
+          fi
+          candidate=scripts/db/catalogs/20261020000000.json
+          if [ -f "$candidate" ]; then
+            runuser -u postgres -- node scripts/db/verify-credential-onboarding-candidate-catalog.mjs \
+              "$candidate" \
+              scripts/db/catalogs/20261019230000.json \
+              supabase/migrations/20261020000000_credential_onboarding.sql
+          else
+            printf 'The credential candidate was not generated on this branch; nothing to verify.\n'
+          fi
+          runuser -u postgres -- node scripts/db/verify-owner-first-site-candidate-catalog.mjs \
+            scripts/db/catalogs/20261020010000.json \
+            scripts/db/catalogs/20261020000000.json
+          runuser -u postgres -- node scripts/db/verify-signup-cutover-candidate-catalog.mjs \
+            scripts/db/catalogs/20261020020000.json \
+            scripts/db/catalogs/20261020010000.json
+          runuser -u postgres -- node scripts/db/verify-owner-first-site-approval-candidate-catalog.mjs \
+            scripts/db/catalogs/20261029080543.json \
+            scripts/db/catalogs/20261024000000.json \
+            supabase/migrations/20261029080543_owner_first_site_approval_version.sql
+          rm -rf /tmp/first-candidate-catalog
+          runuser -u postgres -- cp -R scripts/db/catalogs /tmp/first-candidate-catalog
+          runuser -u postgres -- node scripts/db/regenerate-candidate-catalogs.mjs --verify-determinism
+          for file in scripts/db/catalogs/*.json; do
+            cmp "/tmp/first-candidate-catalog/$(basename "$file")" "$file"
+          done
+          printf 'Two generations produced identical bytes for every catalog.\n'
+
+      - name: Upload candidate catalogs
+        if: matrix.check == 'candidate-catalog'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-catalog
+          path: scripts/db/catalogs/*.json
+          if-no-files-found: error
+
+  validation-gate:
+    needs: [plan, validate]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected validation job to pass
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          VALIDATION_RESULT: ${{ needs.validate.result }}
+        run: test "$PLAN_RESULT" = success && test "$VALIDATION_RESULT" = success
+
+  report-finish:
+    needs: [report-start, validation-gate]
+    if: always() && inputs.report_status && needs.report-start.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gitlab-status
+    steps:
+      - name: Publish the final status for the exact GitLab revision
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
+          GATE_RESULT: ${{ needs.validation-gate.result }}
+        run: |
+          case "$GATE_RESULT" in
+            success) status=success ;;
+            cancelled) status=canceled ;;
+            *) status=failed ;;
+          esac
+          test -n "$STATUS_TOKEN" || { echo 'Set GITLAB_STATUS_TOKEN in the gitlab-status environment.' >&2; exit 1; }
+          for attempt in 1 2 3; do
+            code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
+              --request POST --header "PRIVATE-TOKEN: $STATUS_TOKEN" \
+              --data-urlencode "state=$status" --data-urlencode 'name=Blacksmith / Gymtrack validation' \
+              --data-urlencode "ref=${SOURCE_REF#refs/heads/}" \
+              --data-urlencode "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              "https://gitlab.com/api/v4/projects/86933795/statuses/$SOURCE_SHA")"
+            case "$code" in
+              201) exit 0 ;;
+              409) sleep "$attempt" ;;
+              *) printf 'GitLab rejected the commit status (HTTP %s).\n' "$code" >&2; exit 1 ;;
+            esac
+          done
+          echo 'GitLab commit status remained locked.' >&2
+          exit 1
