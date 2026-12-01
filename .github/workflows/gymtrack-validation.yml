@@ -294,7 +294,17 @@ jobs:
               counts: ($run.summary | {selected, passed, failed, skipped, durationMs}),
               projects: ($tests | group_by(.projectName) |
                 map({ project: .[0].projectName, files: (map(.file | split("/") | last) | unique), count: length }))
-            }
+            } |
+            select(
+              .counts.selected == 63 and .counts.passed == 63 and .counts.failed == 0 and .counts.skipped == 0 and
+              (.counts.durationMs | type == "number" and . >= 0) and
+              (.ids | length == 63 and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              .projects == [
+                {project: "api", files: ["authorization.spec.ts"], count: 31},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"], count: 16},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"], count: 16}
+              ]
+            )
           ' > /tmp/auth-api-smoke-public/receipt.json
 
       - name: Upload the privacy-safe Auth and API smoke receipt
