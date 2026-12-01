@@ -11,7 +11,7 @@ GitLab hosts `trackgym101/gymsas`. This private GitHub repository owns the Actio
 
 ## Shared develop validation
 
-The four-shard route runs the 63 Auth and API smoke cases sequentially after Member shard 3. The gate requires the current attempt's sanitized smoke receipt and the existing four-shard Member coverage. Rerun the whole workflow to refresh shard 3 evidence on standalone runs; recovery for the CircleCI-bridged route requires a fresh dispatch because the bridge requires `run_attempt == 1`. Run `python3 -m unittest discover -s tests -v` with PyYAML, Bash and jq installed to exercise the smoke gate locally.
+The four-shard route runs the discovered Auth and API smoke cases sequentially after Member shard 3. The gate requires the current attempt’s sanitized receipt and discovery IDs to match exactly, alongside the independent four-shard Member coverage. The smoke floors are 31 API authorization cases and 16 authentication cases each on Chromium desktop and mobile. New cases are accepted when they appear in discovery and pass in execution. Rerun the whole workflow to refresh shard 3 evidence on standalone runs; recovery for the CircleCI-bridged route requires a fresh dispatch because the bridge requires `run_attempt == 1`. Run `python3 -m unittest discover -s tests -v` with PyYAML, Bash and jq installed to exercise the smoke gate locally.
 
 Coordinate any change to the protected `main` workflow with the GitLab bridge SHA pin in `scripts/ci/github-shared-validation.mjs`. Update the pin to the actual merged GitHub SHA. While the pin and workflow differ, the bridge fails closed. The feature and production CircleCI routes use separate workflows.
 
