@@ -9,6 +9,12 @@ GitLab hosts `trackgym101/gymsas`. This private GitHub repository owns the Actio
 3. Run **Gymtrack validation** from the GitHub `main` branch. Set `source_ref` to `refs/heads/develop` and `source_sha` to the current GitLab `develop` tip. Leave `report_status` off. Repeat for a feature branch. A push after dispatch can invalidate an older run. Dispatch the current tip in that case.
 4. Compare the checkout SHA, individual checks and duration with CircleCI for the same commits. Both runs need web, API unit, API HTTP, delivery and migration history, PostgreSQL, Member browser, and the final gate. The feature run also needs candidate catalog generation. The protected run must omit it. Compare artifact contents where applicable.
 
+## Shared develop validation
+
+The four-shard route runs the 63 Auth and API smoke cases sequentially after Member shard 3. The gate requires the current attempt's sanitized smoke receipt and the existing four-shard Member coverage. Rerun the whole workflow to refresh shard 3 evidence. Run `python3 -m unittest discover -s tests -v` with PyYAML, Bash and jq installed to exercise the smoke gate locally.
+
+Coordinate any change to the protected `main` workflow with the GitLab bridge SHA pin in `scripts/ci/github-shared-validation.mjs`. Update the pin to the actual merged GitHub SHA. While the pin and workflow differ, the bridge fails closed. The feature and production CircleCI routes use separate workflows.
+
 ## GitLab push delivery and status
 
 Add a GitLab project push webhook to the endpoint below. Use a fine-grained GitHub token scoped to this repository with Actions write access. Keep its value in the GitLab webhook's masked custom header.
