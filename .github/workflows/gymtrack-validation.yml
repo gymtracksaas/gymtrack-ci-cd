@@ -274,11 +274,14 @@ jobs:
             timeout --signal=TERM --kill-after=30s 10m \
             pnpm qa:journeys --reuse-build --output "$output" --workers=1 --retries=0 "${smoke_args[@]}"
           mkdir /tmp/auth-api-smoke-public
+          jq -se 'select(length == 1) | .[0] | map(.id) | sort' "$inventory/inventory.json" \
+            > /tmp/auth-api-smoke-public/expected-ids.json
           jq -ne --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-            --slurpfile expected "$inventory/inventory.json" --slurpfile actual "$output/inventory.json" \
+            --slurpfile expected /tmp/auth-api-smoke-public/expected-ids.json \
+            --slurpfile actual "$output/inventory.json" \
             --slurpfile manifest "$output/manifest.json" --slurpfile report "$output/test-results/results.json" '
             $manifest[0] as $run |
-            ($expected[0] | map(.id) | sort) as $ids |
+            $expected[0] as $ids |
             [$report[0].suites[] | recurse(.suites[]?) | .specs[]? |
               . as $spec | .tests[] | {
                 id: $spec.id, file: $spec.file, projectName, status, expectedStatus, results
@@ -296,14 +299,17 @@ jobs:
                 map({ project: .[0].projectName, files: (map(.file | split("/") | last) | unique), count: length }))
             } |
             select(
-              .counts.selected == 63 and .counts.passed == 63 and .counts.failed == 0 and .counts.skipped == 0 and
+              .counts.selected == (.ids | length) and .counts.passed == .counts.selected and
+              .counts.failed == 0 and .counts.skipped == 0 and
               (.counts.durationMs | type == "number" and . >= 0) and
-              (.ids | length == 63 and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
-              .projects == [
-                {project: "api", files: ["authorization.spec.ts"], count: 31},
-                {project: "chromium-desktop", files: ["authentication.spec.ts"], count: 16},
-                {project: "chromium-mobile", files: ["authentication.spec.ts"], count: 16}
-              ]
+              (.ids | type == "array" and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              (.projects | map({project, files})) == [
+                {project: "api", files: ["authorization.spec.ts"]},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"]},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"]}
+              ] and
+              (.projects | map(.count) | add) == .counts.selected and
+              .projects[0].count >= 31 and .projects[1].count >= 16 and .projects[2].count >= 16
             )
           ' > /tmp/auth-api-smoke-public/receipt.json
 
@@ -312,7 +318,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: auth-api-smoke-${{ github.run_attempt }}
-          path: /tmp/auth-api-smoke-public/receipt.json
+          path: /tmp/auth-api-smoke-public/
           if-no-files-found: error
 
       - name: Prepare the privacy-safe browser receipt
@@ -450,7 +456,7 @@ jobs:
           pattern: auth-api-smoke-${{ github.run_attempt }}*
           path: smoke-receipts
 
-      - name: Require all 63 Auth and API smoke cases to pass
+      - name: Require all discovered Auth and API smoke cases to pass
         if: inputs.browser_shards == '4'
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
@@ -459,19 +465,25 @@ jobs:
           receipts=(smoke-receipts/*)
           [[ "${#receipts[@]}" == 1 && "${receipts[0]}" == "smoke-receipts/auth-api-smoke-$GITHUB_RUN_ATTEMPT" ]]
           files=("${receipts[0]}"/*)
-          [[ "${#files[@]}" == 1 && "${files[0]}" == "${receipts[0]}/receipt.json" ]]
-          jq -se --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" '
-            length == 1 and (.[0] |
+          [[ "${#files[@]}" == 2 && -f "${receipts[0]}/expected-ids.json" && -f "${receipts[0]}/receipt.json" ]]
+          jq -se --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --slurpfile expected "${receipts[0]}/expected-ids.json" '
+            length == 1 and ($expected | length) == 1 and (.[0] |
+              .ids == $expected[0] and
               .sourceSha == $sha and .attempt == $attempt and .result == "passed" and .cleanup == "passed" and
-              .counts.selected == 63 and .counts.passed == 63 and .counts.failed == 0 and .counts.skipped == 0 and
+              .counts.selected == (.ids | length) and .counts.passed == .counts.selected and
+              .counts.failed == 0 and .counts.skipped == 0 and
               (.counts.durationMs | type == "number" and . >= 0) and
-              (.ids | length == 63 and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
-              .projects == [
-                {project: "api", files: ["authorization.spec.ts"], count: 31},
-                {project: "chromium-desktop", files: ["authentication.spec.ts"], count: 16},
-                {project: "chromium-mobile", files: ["authentication.spec.ts"], count: 16}
-              ])
-          ' "${files[0]}" >/dev/null
+              (.ids | type == "array" and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              (.projects | map({project, files})) == [
+                {project: "api", files: ["authorization.spec.ts"]},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"]},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"]}
+              ] and
+              (.projects | map(.count) | add) == .counts.selected and
+              (.projects | all(.[]; .count | type == "number" and floor == .)) and
+              .projects[0].count >= 31 and .projects[1].count >= 16 and .projects[2].count >= 16)
+          ' "${receipts[0]}/receipt.json" >/dev/null
 
   report-finish:
     needs: [report-start, validation-gate]
