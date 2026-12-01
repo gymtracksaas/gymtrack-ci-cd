@@ -120,7 +120,7 @@ jobs:
     needs: [plan, report-start]
     if: always() && !cancelled() && needs.plan.result == 'success' && (needs.report-start.result == 'success' || needs.report-start.result == 'skipped')
     name: ${{ matrix.total == 4 && format('{0} ({1}/4)', matrix.check, matrix.shard) || matrix.check }}
-    runs-on: ${{ (inputs.validation_profile == 'shared' && contains(fromJSON('["web-validation","api-unit-validation"]'), matrix.check) && 'ubuntu-latest') || (matrix.check == 'member-browser-validation' && 'blacksmith-4vcpu-ubuntu-2604') || 'blacksmith-2vcpu-ubuntu-2604' }}
+    runs-on: ${{ (inputs.validation_profile == 'shared' && contains(fromJSON('["web-validation","api-unit-validation"]'), matrix.check) && 'ubuntu-latest') || (contains(fromJSON('["member-browser-validation","database-validation"]'), matrix.check) && 'blacksmith-4vcpu-ubuntu-2604') || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 65
     environment: gitlab-checkout
     defaults:
@@ -256,6 +256,65 @@ jobs:
             E2E_ARTIFACT_ROOT=/tmp/member-browser-artifacts \
             timeout --signal=TERM --kill-after=30s 45m bash tests/e2e/member-permissions/run.sh "${shard_args[@]}"
 
+      - name: Run required Auth and API smoke
+        if: matrix.check == 'member-browser-validation' && matrix.total == 4 && matrix.shard == 3
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: /tmp/playwright-browsers
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          inventory="$(mktemp -d)"
+          output="$(mktemp -d)"
+          chown postgres:postgres "$inventory" "$output"
+          smoke_args=(--project=chromium-desktop --project=chromium-mobile --project=api authentication.spec.ts authorization.spec.ts)
+          runuser -u postgres -- env HOME=/tmp/member-browser-home \
+            E2E_ENVIRONMENT=isolated E2E_ARTIFACT_ROOT="$inventory" \
+            pnpm exec playwright test --list --reporter=./tests/e2e/journey-reporter.ts "${smoke_args[@]}"
+          runuser -u postgres -- env HOME=/tmp/member-browser-home \
+            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            timeout --signal=TERM --kill-after=30s 10m \
+            pnpm qa:journeys --reuse-build --output "$output" --workers=1 --retries=0 "${smoke_args[@]}"
+          mkdir /tmp/auth-api-smoke-public
+          jq -ne --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --slurpfile expected "$inventory/inventory.json" --slurpfile actual "$output/inventory.json" \
+            --slurpfile manifest "$output/manifest.json" --slurpfile report "$output/test-results/results.json" '
+            $manifest[0] as $run |
+            ($expected[0] | map(.id) | sort) as $ids |
+            [$report[0].suites[] | recurse(.suites[]?) | .specs[]? |
+              . as $spec | .tests[] | {
+                id: $spec.id, file: $spec.file, projectName, status, expectedStatus, results
+              }] as $tests |
+            select(($actual[0] | map(.id) | sort) == $ids and ($tests | map(.id) | sort) == $ids and
+              $run.source.sha == $sha and $run.exitCode == 0 and $run.cleanup == "passed" and
+              $run.build.action == "reuse" and ($report[0].errors | length) == 0 and
+              all($tests[]; .status == "expected" and .expectedStatus == "passed" and
+                (.results | length) == 1 and .results[0].status == "passed")) |
+            {
+              sourceSha: $sha, attempt: $attempt, result: "passed", cleanup: $run.cleanup,
+              ids: $ids,
+              counts: ($run.summary | {selected, passed, failed, skipped, durationMs}),
+              projects: ($tests | group_by(.projectName) |
+                map({ project: .[0].projectName, files: (map(.file | split("/") | last) | unique), count: length }))
+            } |
+            select(
+              .counts.selected == 63 and .counts.passed == 63 and .counts.failed == 0 and .counts.skipped == 0 and
+              (.counts.durationMs | type == "number" and . >= 0) and
+              (.ids | length == 63 and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              .projects == [
+                {project: "api", files: ["authorization.spec.ts"], count: 31},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"], count: 16},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"], count: 16}
+              ]
+            )
+          ' > /tmp/auth-api-smoke-public/receipt.json
+
+      - name: Upload the privacy-safe Auth and API smoke receipt
+        if: matrix.check == 'member-browser-validation' && matrix.total == 4 && matrix.shard == 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: auth-api-smoke-${{ github.run_attempt }}
+          path: /tmp/auth-api-smoke-public/receipt.json
+          if-no-files-found: error
+
       - name: Prepare the privacy-safe browser receipt
         if: always() && matrix.check == 'member-browser-validation'
         env:
@@ -383,6 +442,36 @@ jobs:
           ' browser-receipts/member-browser-shard-*/test-ids.json >/dev/null
           count="$(jq length browser-receipts/member-browser-shard-1/expected-ids.json)"
           printf 'Verified %s distinct Member browser tests across four shards for %s.\n' "$count" "$SOURCE_SHA"
+
+      - name: Download the current Auth and API smoke receipt
+        if: inputs.browser_shards == '4'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: auth-api-smoke-${{ github.run_attempt }}*
+          path: smoke-receipts
+
+      - name: Require all 63 Auth and API smoke cases to pass
+        if: inputs.browser_shards == '4'
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          shopt -s nullglob dotglob
+          receipts=(smoke-receipts/*)
+          [[ "${#receipts[@]}" == 1 && "${receipts[0]}" == "smoke-receipts/auth-api-smoke-$GITHUB_RUN_ATTEMPT" ]]
+          files=("${receipts[0]}"/*)
+          [[ "${#files[@]}" == 1 && "${files[0]}" == "${receipts[0]}/receipt.json" ]]
+          jq -se --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            length == 1 and (.[0] |
+              .sourceSha == $sha and .attempt == $attempt and .result == "passed" and .cleanup == "passed" and
+              .counts.selected == 63 and .counts.passed == 63 and .counts.failed == 0 and .counts.skipped == 0 and
+              (.counts.durationMs | type == "number" and . >= 0) and
+              (.ids | length == 63 and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              .projects == [
+                {project: "api", files: ["authorization.spec.ts"], count: 31},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"], count: 16},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"], count: 16}
+              ])
+          ' "${files[0]}" >/dev/null
 
   report-finish:
     needs: [report-start, validation-gate]
