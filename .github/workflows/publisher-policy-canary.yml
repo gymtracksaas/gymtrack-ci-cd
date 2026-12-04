@@ -1,0 +1,20 @@
+name: Publisher policy canary
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  branch-policy:
+    runs-on: ubuntu-latest
+    environment: gitlab-status-publisher
+    steps:
+      - name: Check non-sensitive canary availability
+        env:
+          CANARY: ${{ secrets.GYMTRACK_CUTOVER_CANARY }}
+        run: |
+          if [ -n "$CANARY" ]; then
+            echo "Non-sensitive environment canary is available"
+          else
+            echo "Non-sensitive environment canary is unavailable"
+            exit 1
+          fi
