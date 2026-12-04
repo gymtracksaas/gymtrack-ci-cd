@@ -133,6 +133,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -226,6 +227,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -313,6 +315,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -373,6 +376,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -436,6 +440,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -511,6 +516,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     steps:
       - name: Fetch and verify GitLab source
         working-directory: .
@@ -635,6 +641,7 @@ jobs:
     defaults:
       run:
         working-directory: app-source
+        shell: bash
     name: member-browser-validation (${{ matrix.shard }}/${{ inputs.browser_shards }})
     strategy:
       fail-fast: false
