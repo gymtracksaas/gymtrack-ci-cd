@@ -1,13 +1,22 @@
 import { createHash } from 'node:crypto';
 
-const scope = {
-  web: /^(?:apps\/web\/|docs\/UI-UX\.md$)/,
-  api: /^(?:apps\/api\/|supabase\/|docs\/[^/]*-api[^/]*\.yaml$)/,
-  db: /^(?:supabase\/|apps\/api\/|scripts\/db\/|docs\/database-migrations\.md$)/,
-  catalog: /^(?:supabase\/migrations\/|scripts\/db\/)/,
-  browser: /^(?:apps\/(?:web|api)\/|supabase\/|tests\/e2e\/)/,
-};
-const markdown = /^(?:docs\/[\w./-]+|README|CONTEXT|PRODUCT|DESIGN)\.md$/;
+const docsOnly = /^(?:(?:docs\/|scripts\/delivery\/fixtures\/|apps\/(?:web|api)\/|supabase\/migrations\/|tests\/e2e\/|\.gitlab\/(?:issue|merge_request)_templates\/)[\w ./-]+\.md|(?:README|CONTEXT|PRODUCT|DESIGN|AGENTS|CLAUDE|CODE-STANDARDS|REVIEW)\.md)$/;
+const offlineScripts = /^scripts\/(?:delivery|observability)\/[\w./-]+$/;
+const rules = [
+  [docsOnly, {}],
+  [offlineScripts, {}],
+  [/^apps\/web\/src\/.+\.test\.mjs$/, { web: true }],
+  [/^apps\/api\/src\/.+\.spec\.ts$/, { api: true }],
+  [/^apps\/api\/test\/.+\.e2e-spec\.ts$/, { api: true }],
+  [/^apps\/api\/test\/(?:.+\.integration\.test\.ts|(?:fixtures|support)\/.+)$/, { api: true, db: true }],
+  [/^docs\/[^/]*-api[^/]*\.yaml$/, { api: true }],
+  [/^apps\/web\//, { web: true, browser: true }],
+  [/^apps\/api\//, { api: true, db: true, browser: true }],
+  [/^tests\/e2e\//, { browser: true }],
+  [/^(?:supabase\/migrations\/|scripts\/db\/)/, { api: true, db: true, catalog: true, browser: true }],
+  [/^supabase\/config\.toml$/, { api: true, db: true, browser: true }],
+];
+const keys = ['web', 'api', 'db', 'catalog', 'browser'];
 
 function diffRecords(rawDiff) {
   const fields = rawDiff.toString('utf8').split('\0');
@@ -17,7 +26,7 @@ function diffRecords(rawDiff) {
     const header = fields[index];
     const path = fields[index + 1];
     const modes = /^:(000000|100644) (000000|100644) [a-f0-9]+ [a-f0-9]+ ([AMD])$/.exec(header);
-    if (!modes || !path || path.includes('\uFFFD')) return null;
+    if (!modes || !path || path.includes('\uFFFD') || path.split('/').includes('..')) return null;
     if ((modes[1] === '000000') !== (modes[3] === 'A') ||
         (modes[2] === '000000') !== (modes[3] === 'D')) return null;
     records.push({ header, path });
@@ -26,7 +35,7 @@ function diffRecords(rawDiff) {
 }
 
 export function validationPlan({ sourceBranch, baseShas, rawDiff }) {
-  const all = Object.fromEntries(Object.keys(scope).map(key => [key, true]));
+  const all = Object.fromEntries(keys.map(key => [key, true]));
   const records = rawDiff ? diffRecords(rawDiff) : null;
   const diffSha256 = records ? createHash('sha256').update(records
     .map(({ header, path }) => header + '\0' + path + '\0').sort().join('')).digest('hex') : null;
@@ -35,12 +44,17 @@ export function validationPlan({ sourceBranch, baseShas, rawDiff }) {
   if (sourceBranch === 'develop' || sourceBranch === 'main') {
     return { ...result, ...all, eligibilityClass: 'protected-branch' };
   }
-  if (!baseSha || !records || records.some(({ path }) =>
-    !markdown.test(path) && !Object.values(scope).some(pattern => pattern.test(path)))) {
+  if (!baseSha || !records) {
     return { ...result, ...all, eligibilityClass: 'fail-closed-shared' };
   }
-  const flags = Object.fromEntries(Object.entries(scope).map(([key, pattern]) =>
-    [key, records.some(({ path }) => pattern.test(path))]));
+  const flags = Object.fromEntries(keys.map(key => [key, false]));
+  for (const { path } of records) {
+    const match = rules.find(([pattern]) => pattern.test(path));
+    if (!match) return { ...result, ...all, eligibilityClass: 'fail-closed-shared' };
+    for (const [key, value] of Object.entries(match[1])) {
+      if (value) flags[key] = true;
+    }
+  }
   return {
     ...result,
     ...flags,
