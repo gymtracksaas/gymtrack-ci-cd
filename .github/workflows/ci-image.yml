@@ -1,0 +1,40 @@
+name: Build Gymtrack CI image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [docker/ci.Dockerfile]
+
+permissions: {}
+
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and verify toolchain
+        run: |
+          set -euo pipefail
+          image=ghcr.io/ega-builds/gymtrack-ci-base:"$GITHUB_SHA"
+          docker build --platform linux/amd64 -f docker/ci.Dockerfile -t "$image" .
+          docker run --rm --entrypoint sh --user postgres "$image" -ec '
+            test "$(node --version)" = v24.18.0
+            test "$(pnpm --version)" = 11.15.0
+            postgres --version | grep -F " 17.11 "
+            test -n "$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome -perm -100 -print -quit)"
+          '
+      - name: Publish image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/ega-builds/gymtrack-ci-base:"$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          docker buildx imagetools inspect "$image"
