@@ -37,6 +37,15 @@ test('only the trusted plan can authorize a skip', () => {
     { ...binding, protectedBranch: true }), /Unexpected skip/);
 });
 
+test('GitHub reports an unexpanded matrix name when the plan skips browsers', () => {
+  const skipped = job('member-browser-validation (${{ matrix.shard }}/${{ inputs.browser_shards }})', 'skipped');
+  const jobs = [...inventory().slice(0, -2), skipped];
+  const selective = { ...policy, [browser]: false };
+  assert.doesNotThrow(() => checkPassingJobs(receipt(jobs), selective, binding));
+  assert.throws(() => checkPassingJobs(receipt(jobs), policy, binding), /Unexpected GitHub job/);
+  assert.throws(() => checkPassingJobs(receipt([...jobs, job(browser, 'skipped')]), selective, binding), /duplicated/);
+});
+
 test('a stale GitLab SHA, draft, or mismatched workflow cannot publish', () => {
   const branch = { name: binding.sourceBranch, commit: { id: sourceSha } };
   const mr = { iid: 42, state: 'opened', draft: false, target_branch: 'develop',

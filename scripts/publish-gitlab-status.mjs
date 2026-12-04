@@ -55,17 +55,20 @@ export function checkPassingJobs(receipt, policy, binding) {
     throw new Error('GitHub job inventory is incomplete');
   }
   const { runId, workflowSha, shards } = binding;
+  const browsers = 'member-browser-validation';
+  const skippedBrowser = 'member-browser-validation (${{ matrix.shard }}/${{ inputs.browser_shards }})';
   const observed = new Map();
   for (const job of receipt.jobs) {
+    const name = policy[browsers] === false && job.name === skippedBrowser && job.conclusion === 'skipped'
+      ? browsers : job.name;
     if (String(job.run_id) !== runId || job.head_sha !== workflowSha ||
-        job.run_attempt !== 1 || observed.has(job.name)) {
+        job.run_attempt !== 1 || observed.has(name)) {
       throw new Error('GitHub job identity is invalid or duplicated');
     }
-    observed.set(job.name, job);
+    observed.set(name, job);
   }
   const expected = { ...policy, 'validation-gate': true };
   const conclusions = {};
-  const browsers = 'member-browser-validation';
   const allowed = new Set([...Object.keys(expected), 'publish-gitlab-status']);
   if (expected[browsers]) {
     allowed.delete(browsers);

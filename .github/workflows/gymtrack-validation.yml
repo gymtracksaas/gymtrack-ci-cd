@@ -923,7 +923,7 @@ jobs:
 
   publish-gitlab-status:
     needs: [plan, validation-gate]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.validation_profile == 'full' && inputs.report_status && vars.GITLAB_STATUS_CUTOVER == 'enabled' && needs.plan.result == 'success'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.validation_profile == 'full' && inputs.report_status && (vars.GITLAB_STATUS_CUTOVER == 'enabled' || (vars.GITLAB_STATUS_CUTOVER == 'proof' && inputs.merge_request_iid == '244')) && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: gitlab-status-publisher
