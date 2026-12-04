@@ -28,7 +28,7 @@ try {
 }
 const plan = validationPlan({ sourceBranch, baseShas, rawDiff });
 const full = VALIDATION_PROFILE === 'full';
-const policy = jobPolicy({ ...plan, apiE2e: full && plan.api, delivery: full, catalog: full && plan.catalog });
+const policy = jobPolicy({ ...plan, apiE2e: full && plan.apiE2e, delivery: full, catalog: full && plan.catalog });
 const output = {
   policy: JSON.stringify(policy),
   shards: JSON.stringify(Array.from({ length: Number(BROWSER_SHARDS) }, (_, index) => index + 1)),

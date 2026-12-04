@@ -1,22 +1,22 @@
 import { createHash } from 'node:crypto';
 
 const docsOnly = /^(?:(?:docs\/|scripts\/delivery\/fixtures\/|apps\/(?:web|api)\/|supabase\/migrations\/|tests\/e2e\/|\.gitlab\/(?:issue|merge_request)_templates\/)[\w ./-]+\.md|(?:README|CONTEXT|PRODUCT|DESIGN|AGENTS|CLAUDE|CODE-STANDARDS|REVIEW)\.md)$/;
-const offlineScripts = /^scripts\/(?:delivery|observability)\/[\w./-]+$/;
+const offlineScripts = /^scripts\/(?:(?:delivery|observability|ci)\/[\w./-]+|tests\/(?!run-journeys\.test\.mjs$)[\w./-]+)$/;
 const rules = [
   [docsOnly, {}],
   [offlineScripts, {}],
   [/^apps\/web\/src\/.+\.test\.mjs$/, { web: true }],
   [/^apps\/api\/src\/.+\.spec\.ts$/, { api: true }],
-  [/^apps\/api\/test\/.+\.e2e-spec\.ts$/, { api: true }],
-  [/^apps\/api\/test\/(?:.+\.integration\.test\.ts|(?:fixtures|support)\/.+)$/, { api: true, db: true }],
-  [/^docs\/[^/]*-api[^/]*\.yaml$/, { api: true }],
+  [/^apps\/api\/test\/.+\.e2e-spec\.ts$/, { api: true, apiE2e: true }],
+  [/^apps\/api\/test\/(?:.+\.integration\.test\.ts|(?:fixtures|support)\/.+)$/, { api: true, apiE2e: true, db: true }],
+  [/^docs\/[^/]*-api[^/]*\.yaml$/, { api: true, apiE2e: true }],
   [/^apps\/web\//, { web: true, browser: true }],
-  [/^apps\/api\//, { api: true, db: true, browser: true }],
+  [/^apps\/api\//, { api: true, apiE2e: true, db: true, browser: true }],
   [/^tests\/e2e\//, { browser: true }],
-  [/^(?:supabase\/migrations\/|scripts\/db\/)/, { api: true, db: true, catalog: true, browser: true }],
-  [/^supabase\/config\.toml$/, { api: true, db: true, browser: true }],
+  [/^(?:supabase\/migrations\/|scripts\/db\/)/, { api: true, apiE2e: true, db: true, catalog: true, browser: true }],
+  [/^supabase\/config\.toml$/, { api: true, apiE2e: true, db: true, browser: true }],
 ];
-const keys = ['web', 'api', 'db', 'catalog', 'browser'];
+const keys = ['web', 'api', 'apiE2e', 'db', 'catalog', 'browser'];
 
 function diffRecords(rawDiff) {
   const fields = rawDiff.toString('utf8').split('\0');
