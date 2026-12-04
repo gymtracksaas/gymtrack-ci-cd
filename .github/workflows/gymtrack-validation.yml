@@ -18,16 +18,24 @@ on:
         type: choice
         options: [full, shared]
       browser_shards:
-        description: Run Member browser as one job or four isolated shards
-        default: '1'
+        description: Run Member browser as two or four isolated shards
+        default: '4'
         type: choice
-        options: ['1', '4']
+        options: ['2', '4']
       report_status:
         description: Publish the validation status to GitLab after cutover approval
         default: false
         type: boolean
+      merge_request_iid:
+        description: GitLab merge request IID for a merge-ready feature branch
+        type: string
 
 permissions: {}
+
+env:
+  PLAYWRIGHT_BROWSERS_PATH: /opt/playwright-browsers
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+  NEXT_TELEMETRY_DISABLED: '1'
 
 concurrency:
   group: gymtrack-${{ inputs.source_ref }}-${{ inputs.source_sha }}-${{ inputs.validation_profile }}
@@ -42,105 +50,28 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      checks: ${{ steps.route.outputs.checks }}
-    steps:
-      - name: Validate the GitLab revision and select checks
-        id: route
-        env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
-          BROWSER_SHARDS: ${{ inputs.browser_shards }}
-        run: |
-          [[ "$SOURCE_REF" == refs/heads/* ]]
-          git check-ref-format "$SOURCE_REF"
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_SHA" != 0000000000000000000000000000000000000000 ]]
-          case "$SOURCE_REF" in
-            refs/heads/ops/delivery-policy|refs/heads/ops/delivery-state)
-              echo 'This branch is reserved for delivery controls.' >&2
-              exit 1
-              ;;
-          esac
-          case "$VALIDATION_PROFILE" in
-            shared)
-              [[ "$BROWSER_SHARDS" == 4 && "${{ inputs.report_status }}" == false ]]
-              checks='["web-validation","api-unit-validation","database-validation","member-browser-validation"]'
-              ;;
-            full)
-              checks='["web-validation","api-unit-validation","api-e2e-validation","delivery-validation","database-validation","member-browser-validation"]'
-              case "$SOURCE_REF" in
-                refs/heads/develop|refs/heads/main) ;;
-                *) checks="$(jq -c '. + ["candidate-catalog"]' <<< "$checks")" ;;
-              esac
-              ;;
-            *) exit 1 ;;
-          esac
-          [[ "$BROWSER_SHARDS" == 1 || "$BROWSER_SHARDS" == 4 ]]
-          matrix="$(jq -c --argjson total "$BROWSER_SHARDS" '
-            [.[] as $check |
-              if $check == "member-browser-validation" then
-                range(1; $total + 1) | {check: $check, shard: ., total: $total}
-              else {check: $check, shard: 0, total: 0}
-              end]
-          ' <<< "$checks")"
-          printf 'checks=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
-
-  report-start:
-    needs: plan
-    if: inputs.validation_profile == 'full' && inputs.report_status
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: gitlab-status
-    steps:
-      - name: Mark the exact GitLab revision as running
-        env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
-        run: |
-          test -n "$STATUS_TOKEN" || { echo 'Set GITLAB_STATUS_TOKEN in the gitlab-status environment.' >&2; exit 1; }
-          for attempt in 1 2 3; do
-            code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
-              --request POST --header "PRIVATE-TOKEN: $STATUS_TOKEN" \
-              --data-urlencode "state=running" --data-urlencode 'name=Blacksmith / Gymtrack validation' \
-              --data-urlencode "ref=${SOURCE_REF#refs/heads/}" \
-              --data-urlencode "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-              "https://gitlab.com/api/v4/projects/86933795/statuses/$SOURCE_SHA")"
-            case "$code" in
-              201) exit 0 ;;
-              409) sleep "$attempt" ;;
-              *) printf 'GitLab rejected the commit status (HTTP %s).\n' "$code" >&2; exit 1 ;;
-            esac
-          done
-          echo 'GitLab commit status remained locked.' >&2
-          exit 1
-
-  validate:
-    needs: [plan, report-start]
-    if: always() && !cancelled() && needs.plan.result == 'success' && (needs.report-start.result == 'success' || needs.report-start.result == 'skipped')
-    name: ${{ matrix.total == 4 && format('{0} ({1}/4)', matrix.check, matrix.shard) || matrix.check }}
-    runs-on: ${{ (inputs.validation_profile == 'shared' && contains(fromJSON('["web-validation","api-unit-validation"]'), matrix.check) && 'ubuntu-latest') || (contains(fromJSON('["member-browser-validation","database-validation"]'), matrix.check) && 'blacksmith-4vcpu-ubuntu-2604') || 'blacksmith-2vcpu-ubuntu-2604' }}
-    timeout-minutes: 65
+    permissions:
+      contents: read
     environment: gitlab-checkout
-    defaults:
-      run:
-        shell: bash
-        working-directory: app-source
-    container:
-      image: ${{ contains(fromJSON('["database-validation","member-browser-validation","candidate-catalog"]'), matrix.check) && 'postgres:17.11-bookworm' || 'node:24.18.0-bookworm' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.checks) }}
+    outputs:
+      policy: ${{ steps.route.outputs.policy }}
+      shards: ${{ steps.route.outputs.shards }}
+      base_sha: ${{ steps.route.outputs.base_sha }}
+      diff_sha256: ${{ steps.route.outputs.diff_sha256 }}
+      eligibility_class: ${{ steps.route.outputs.eligibility_class }}
+      web_validation: ${{ steps.route.outputs.web_validation }}
+      api_unit_validation: ${{ steps.route.outputs.api_unit_validation }}
+      api_e2e_validation: ${{ steps.route.outputs.api_e2e_validation }}
+      delivery_validation: ${{ steps.route.outputs.delivery_validation }}
+      database_validation: ${{ steps.route.outputs.database_validation }}
+      candidate_catalog: ${{ steps.route.outputs.candidate_catalog }}
+      member_browser_validation: ${{ steps.route.outputs.member_browser_validation }}
     steps:
-      - name: Install PostgreSQL image prerequisites
-        working-directory: .
-        if: matrix.check == 'database-validation' || matrix.check == 'member-browser-validation' || matrix.check == 'candidate-catalog'
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq git openssh-client ca-certificates curl xz-utils openssl jq
-
+      - name: Check out CI policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Fetch and verify GitLab source
         working-directory: .
         env:
@@ -149,6 +80,8 @@ jobs:
           GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
           GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
         run: |
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
           if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
             echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
             exit 1
@@ -174,182 +107,460 @@ jobs:
           git update-ref refs/ci/history/develop refs/remotes/origin/develop
           git update-ref refs/ci/history/main refs/remotes/origin/main
           printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Compute full-MR validation plan
+        id: route
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          VALIDATION_PROFILE: ${{ inputs.validation_profile }}
+          BROWSER_SHARDS: ${{ inputs.browser_shards }}
+          REPORT_STATUS: ${{ inputs.report_status }}
+        run: node scripts/workflow-plan.mjs
 
-      - name: Install pinned Node and pnpm
+  web-validation:
+    needs: plan
+    if: needs.plan.outputs.web_validation == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
         run: |
-          if ! command -v node >/dev/null; then
-            bash scripts/ci/install-node.sh
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
           fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+      - name: Cache Next.js build data for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: app-source/apps/web/.next/cache
+          key: next-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/apps/web/**') }}
+          restore-keys: next-v3-${{ inputs.source_ref }}-${{ runner.arch }}-
+      - name: Install pinned dependencies
+        run: |
           test "$(node --version)" = v24.18.0
-          corepack enable
-          corepack prepare pnpm@11.15.0 --activate
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
-
       - name: Validate web
-        if: matrix.check == 'web-validation'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:5599
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: local-fixture-publishable-key
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:5601
         run: pnpm check:web
+      - name: Package browser build
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          mkdir /tmp/browser-build
+          printf '%s\n' "$SOURCE_SHA" > /tmp/browser-build/source-sha
+          tar -czf /tmp/browser-build/output.tar.gz --exclude=apps/web/.next/cache apps/web/.next
+          (cd /tmp/browser-build && sha256sum output.tar.gz > output.sha256)
+      - name: Upload browser build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: browser-build-${{ github.run_attempt }}-web
+          path: /tmp/browser-build/
+          retention-days: 1
+          if-no-files-found: error
 
+  api-unit-validation:
+    needs: plan
+    if: needs.plan.outputs.api_unit_validation == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
+        run: |
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+      - name: Install pinned dependencies
+        run: |
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
       - name: Validate API units and build
-        if: matrix.check == 'api-unit-validation'
         run: |
           pnpm lint:api
           pnpm typecheck:api
           pnpm test:api
           pnpm build:api
+      - name: Package browser build
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          mkdir /tmp/browser-build
+          printf '%s\n' "$SOURCE_SHA" > /tmp/browser-build/source-sha
+          tar -czf /tmp/browser-build/output.tar.gz apps/api/dist
+          (cd /tmp/browser-build && sha256sum output.tar.gz > output.sha256)
+      - name: Upload browser build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: browser-build-${{ github.run_attempt }}-api
+          path: /tmp/browser-build/
+          retention-days: 1
+          if-no-files-found: error
 
+  api-e2e-validation:
+    needs: plan
+    if: needs.plan.outputs.api_e2e_validation == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
+        run: |
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Install pinned dependencies
+        run: |
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
       - name: Validate API HTTP
-        if: matrix.check == 'api-e2e-validation'
         run: pnpm test:e2e:api
 
-      - name: Validate delivery scripts and migration history
-        if: matrix.check == 'delivery-validation'
+  delivery-validation:
+    needs: plan
+    if: needs.plan.outputs.delivery_validation == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
         run: |
-          apt-get update -qq
-          apt-get install -y -qq python3-yaml
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Install pinned dependencies
+        run: |
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
+      - name: Validate delivery scripts and migration history
+        run: |
           pnpm check:contract
           pnpm test:delivery
           node scripts/db/check-history.mjs --prefetched develop main
 
+  database-validation:
+    needs: plan
+    if: needs.plan.outputs.database_validation == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
+        run: |
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+      - name: Install pinned dependencies
+        run: |
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
       - name: Validate disposable PostgreSQL
-        if: matrix.check == 'database-validation'
         run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
-
       - name: Upload PostgreSQL acceptance log
-        if: always() && matrix.check == 'database-validation'
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          retention-days: 7
           name: database-validation
           path: /tmp/isolated-acceptance.log
 
-      - name: Validate the Member browser journey
-        if: matrix.check == 'member-browser-validation'
+  candidate-catalog:
+    needs: plan
+    if: needs.plan.outputs.candidate_catalog == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    steps:
+      - name: Fetch and verify GitLab source
+        working-directory: .
         env:
-          PLAYWRIGHT_BROWSERS_PATH: /tmp/playwright-browsers
-          SHARD: ${{ matrix.shard }}
-          SHARD_TOTAL: ${{ matrix.total }}
-        run: |
-          test -x /usr/lib/postgresql/17/bin/initdb
-          test -x /usr/lib/postgresql/17/bin/pg_ctl
-          test -x /usr/lib/postgresql/17/bin/psql
-          timeout --signal=TERM --kill-after=30s 25m env DEBIAN_FRONTEND=noninteractive \
-            pnpm exec playwright install --with-deps chromium </dev/null
-          node -e "const {chromium}=require('@playwright/test'); (async()=>{const browser=await chromium.launch(); await browser.close();})().catch(error=>{console.error(error);process.exitCode=1;});"
-          install -d -o postgres -g postgres /tmp/member-browser-home /tmp/member-browser-artifacts
-          if [[ "$SHARD" == 1 ]]; then
-            pnpm lint:e2e
-            pnpm typecheck:e2e
-          fi
-          chown -R postgres:postgres "$PWD"
-          shard_args=()
-          if [[ "$SHARD_TOTAL" == 4 ]]; then
-            shard_args+=("--shard=$SHARD/$SHARD_TOTAL")
-            if [[ "$SHARD" == 1 ]]; then
-              runuser -u postgres -- env HOME=/tmp/member-browser-home \
-                E2E_ENVIRONMENT=isolated E2E_ARTIFACT_ROOT=/tmp/browser-inventory \
-                pnpm exec playwright test --list --project=chromium-member-permissions \
-                --reporter=./tests/e2e/journey-reporter.ts
-            fi
-          fi
-          runuser -u postgres -- env HOME=/tmp/member-browser-home \
-            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
-            E2E_ARTIFACT_ROOT=/tmp/member-browser-artifacts \
-            timeout --signal=TERM --kill-after=30s 45m bash tests/e2e/member-permissions/run.sh "${shard_args[@]}"
-
-      - name: Run required Auth and API smoke
-        if: matrix.check == 'member-browser-validation' && matrix.total == 4 && matrix.shard == 3
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: /tmp/playwright-browsers
+          SOURCE_REF: ${{ inputs.source_ref }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
         run: |
-          inventory="$(mktemp -d)"
-          output="$(mktemp -d)"
-          chown postgres:postgres "$inventory" "$output"
-          smoke_args=(--project=chromium-desktop --project=chromium-mobile --project=api authentication.spec.ts authorization.spec.ts)
-          runuser -u postgres -- env HOME=/tmp/member-browser-home \
-            E2E_ENVIRONMENT=isolated E2E_ARTIFACT_ROOT="$inventory" \
-            pnpm exec playwright test --list --reporter=./tests/e2e/journey-reporter.ts "${smoke_args[@]}"
-          runuser -u postgres -- env HOME=/tmp/member-browser-home \
-            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
-            timeout --signal=TERM --kill-after=30s 10m \
-            pnpm qa:journeys --reuse-build --output "$output" --workers=1 --retries=0 "${smoke_args[@]}"
-          mkdir /tmp/auth-api-smoke-public
-          jq -se 'select(length == 1) | .[0] | map(.id) | sort' "$inventory/inventory.json" \
-            > /tmp/auth-api-smoke-public/expected-ids.json
-          jq -ne --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-            --slurpfile expected /tmp/auth-api-smoke-public/expected-ids.json \
-            --slurpfile actual "$output/inventory.json" \
-            --slurpfile manifest "$output/manifest.json" --slurpfile report "$output/test-results/results.json" '
-            $manifest[0] as $run |
-            $expected[0] as $ids |
-            [$report[0].suites[] | recurse(.suites[]?) | .specs[]? |
-              . as $spec | .tests[] | {
-                id: $spec.id, file: $spec.file, projectName, status, expectedStatus, results
-              }] as $tests |
-            select(($actual[0] | map(.id) | sort) == $ids and ($tests | map(.id) | sort) == $ids and
-              $run.source.sha == $sha and $run.exitCode == 0 and $run.cleanup == "passed" and
-              $run.build.action == "reuse" and ($report[0].errors | length) == 0 and
-              all($tests[]; .status == "expected" and .expectedStatus == "passed" and
-                (.results | length) == 1 and .results[0].status == "passed")) |
-            {
-              sourceSha: $sha, attempt: $attempt, result: "passed", cleanup: $run.cleanup,
-              ids: $ids,
-              counts: ($run.summary | {selected, passed, failed, skipped, durationMs}),
-              projects: ($tests | group_by(.projectName) |
-                map({ project: .[0].projectName, files: (map(.file | split("/") | last) | unique), count: length }))
-            } |
-            select(
-              .counts.selected == (.ids | length) and .counts.passed == .counts.selected and
-              .counts.failed == 0 and .counts.skipped == 0 and
-              (.counts.durationMs | type == "number" and . >= 0) and
-              (.ids | type == "array" and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
-              (.projects | map({project, files})) == [
-                {project: "api", files: ["authorization.spec.ts"]},
-                {project: "chromium-desktop", files: ["authentication.spec.ts"]},
-                {project: "chromium-mobile", files: ["authentication.spec.ts"]}
-              ] and
-              (.projects | map(.count) | add) == .counts.selected and
-              .projects[0].count >= 31 and .projects[1].count >= 16 and .projects[2].count >= 16
-            )
-          ' > /tmp/auth-api-smoke-public/receipt.json
-
-      - name: Upload the privacy-safe Auth and API smoke receipt
-        if: matrix.check == 'member-browser-validation' && matrix.total == 4 && matrix.shard == 3
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
-          name: auth-api-smoke-${{ github.run_attempt }}
-          path: /tmp/auth-api-smoke-public/
-          if-no-files-found: error
-
-      - name: Prepare the privacy-safe browser receipt
-        if: always() && matrix.check == 'member-browser-validation'
-        env:
-          CIRCLE_SHA1: ${{ inputs.source_sha }}
-          SHARD: ${{ matrix.shard }}
-          SHARD_TOTAL: ${{ matrix.total }}
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+      - name: Install pinned dependencies
         run: |
-          if [[ -d /tmp/member-browser-artifacts ]]; then
-            node scripts/qa/public-receipt.mjs /tmp/member-browser-artifacts /tmp/member-browser-public
-          fi
-          if [[ "$SHARD_TOTAL" == 4 ]]; then
-            jq -e '[.[].id] | select(length > 0 and all(.[]; type == "string" and test("^[0-9a-f-]+$")))' \
-              /tmp/member-browser-artifacts/inventory.json > /tmp/member-browser-public/test-ids.json
-            if [[ "$SHARD" == 1 ]]; then
-              jq -e '[.[].id] | select(length > 0 and all(.[]; type == "string" and test("^[0-9a-f-]+$")))' \
-                /tmp/browser-inventory/inventory.json > /tmp/member-browser-public/expected-ids.json
-            fi
-          fi
-
-      - name: Upload the privacy-safe browser receipt
-        if: always() && matrix.check == 'member-browser-validation'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ matrix.total == 4 && format('member-browser-shard-{0}', matrix.shard) || 'member-browser-validation' }}
-          path: /tmp/member-browser-public
-          if-no-files-found: error
-
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
       - name: Generate and verify candidate catalogs
-        if: matrix.check == 'candidate-catalog'
         run: |
           chown -R postgres:postgres "$PWD"
           runuser -u postgres -- node scripts/db/regenerate-candidate-catalogs.mjs
@@ -399,40 +610,267 @@ jobs:
             cmp "/tmp/first-candidate-catalog/$(basename "$file")" "$file"
           done
           printf 'Two generations produced identical bytes for every catalog.\n'
-
       - name: Upload candidate catalogs
-        if: matrix.check == 'candidate-catalog'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          retention-days: 7
           name: candidate-catalog
           path: app-source/scripts/db/catalogs/*.json
           if-no-files-found: error
 
+  member-browser-validation:
+    needs: [plan, web-validation, api-unit-validation]
+    if: needs.plan.outputs.member_browser_validation == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 65
+    environment: gitlab-checkout
+    permissions:
+      packages: read
+      contents: read
+    container:
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: app-source
+    name: member-browser-validation (${{ matrix.shard }}/${{ inputs.browser_shards }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Check out CI policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Fetch and verify GitLab source
+        working-directory: .
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
+          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
+        run: |
+          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git check-ref-format "$SOURCE_REF"
+          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
+            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
+            exit 1
+          fi
+          mkdir app-source
+          cd app-source
+          git init --quiet
+          git remote add origin https://gitlab.com/trackgym101/gymsas.git
+          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$auth"
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
+            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
+              '+refs/heads/develop:refs/remotes/origin/develop' \
+              '+refs/heads/main:refs/remotes/origin/main'
+          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
+          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
+            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
+            exit 1
+          }
+          git checkout --quiet --detach "$SOURCE_SHA"
+          git update-ref refs/ci/history/develop refs/remotes/origin/develop
+          git update-ref refs/ci/history/main refs/remotes/origin/main
+          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+      - name: Install pinned dependencies
+        run: |
+          test "$(node --version)" = v24.18.0
+          test "$(pnpm --version)" = 11.15.0
+          pnpm install --frozen-lockfile
+      - name: Download this run's build outputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: browser-build-${{ github.run_attempt }}-*
+          path: build-outputs
+      - name: Restore and verify this run's build outputs
+        working-directory: .
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          for component in web api; do
+            artifact="build-outputs/browser-build-$GITHUB_RUN_ATTEMPT-$component"
+            test "$(cat "$artifact/source-sha")" = "$SOURCE_SHA"
+            (cd "$artifact" && sha256sum --check output.sha256)
+            tar -xzf "$artifact/output.tar.gz" -C app-source
+          done
+          install -d -o postgres -g postgres /tmp/member-browser-home
+          chown -R postgres:postgres app-source
+          runuser -u postgres -- env -i HOME=/tmp/member-browser-home PATH="$PATH" \
+            CI=true PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" node scripts/stamp-browser-build.mjs
+      - name: Validate the Member browser journey
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ inputs.browser_shards }}
+        run: |
+          test -x /usr/lib/postgresql/17/bin/initdb
+          test -x /usr/lib/postgresql/17/bin/pg_ctl
+          test -x /usr/lib/postgresql/17/bin/psql
+          install -d -o postgres -g postgres /tmp/member-browser-home /tmp/member-browser-artifacts
+          if [[ "$SHARD" == 1 ]]; then
+            pnpm lint:e2e
+            pnpm typecheck:e2e
+          fi
+          chown -R postgres:postgres "$PWD"
+          shard_args=()
+          if [[ "$SHARD_TOTAL" == 2 || "$SHARD_TOTAL" == 4 ]]; then
+            shard_args+=("--shard=$SHARD/$SHARD_TOTAL")
+            if [[ "$SHARD" == 1 ]]; then
+              runuser -u postgres -- env HOME=/tmp/member-browser-home \
+                E2E_ENVIRONMENT=isolated E2E_ARTIFACT_ROOT=/tmp/browser-inventory \
+                pnpm exec playwright test --list --project=chromium-member-permissions \
+                --reporter=./tests/e2e/journey-reporter.ts
+            fi
+          fi
+          runuser -u postgres -- env -i HOME=/tmp/member-browser-home PATH="$PATH" CI=true \
+            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            E2E_ARTIFACT_ROOT=/tmp/member-browser-artifacts \
+            timeout --signal=TERM --kill-after=30s 45m node scripts/qa/run-journeys.mjs --reuse-build "${shard_args[@]}"
+      - name: Run required Auth and API smoke
+        if: matrix.shard == 1
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          inventory="$(mktemp -d)"
+          output="$(mktemp -d)"
+          chown postgres:postgres "$inventory" "$output"
+          smoke_args=(--project=chromium-desktop --project=chromium-mobile --project=api authentication.spec.ts authorization.spec.ts)
+          runuser -u postgres -- env HOME=/tmp/member-browser-home \
+            E2E_ENVIRONMENT=isolated E2E_ARTIFACT_ROOT="$inventory" \
+            pnpm exec playwright test --list --reporter=./tests/e2e/journey-reporter.ts "${smoke_args[@]}"
+          runuser -u postgres -- env -i HOME=/tmp/member-browser-home PATH="$PATH" CI=true \
+            PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+            timeout --signal=TERM --kill-after=30s 10m \
+            node scripts/qa/run-journeys.mjs --reuse-build --output "$output" --workers=1 --retries=0 "${smoke_args[@]}"
+          mkdir /tmp/auth-api-smoke-public
+          jq -se 'select(length == 1) | .[0] | map(.id) | sort' "$inventory/inventory.json" \
+            > /tmp/auth-api-smoke-public/expected-ids.json
+          jq -ne --arg sha "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --slurpfile expected /tmp/auth-api-smoke-public/expected-ids.json \
+            --slurpfile actual "$output/inventory.json" \
+            --slurpfile manifest "$output/manifest.json" --slurpfile report "$output/test-results/results.json" '
+            $manifest[0] as $run |
+            $expected[0] as $ids |
+            [$report[0].suites[] | recurse(.suites[]?) | .specs[]? |
+              . as $spec | .tests[] | {
+                id: $spec.id, file: $spec.file, projectName, status, expectedStatus, results
+              }] as $tests |
+            select(($actual[0] | map(.id) | sort) == $ids and ($tests | map(.id) | sort) == $ids and
+              $run.source.sha == $sha and $run.exitCode == 0 and $run.cleanup == "passed" and
+              $run.build.action == "reuse" and ($report[0].errors | length) == 0 and
+              all($tests[]; .status == "expected" and .expectedStatus == "passed" and
+                (.results | length) == 1 and .results[0].status == "passed")) |
+            {
+              sourceSha: $sha, attempt: $attempt, result: "passed", cleanup: $run.cleanup,
+              ids: $ids,
+              counts: ($run.summary | {selected, passed, failed, skipped, durationMs}),
+              projects: ($tests | group_by(.projectName) |
+                map({ project: .[0].projectName, files: (map(.file | split("/") | last) | unique), count: length }))
+            } |
+            select(
+              .counts.selected == (.ids | length) and .counts.passed == .counts.selected and
+              .counts.failed == 0 and .counts.skipped == 0 and
+              (.counts.durationMs | type == "number" and . >= 0) and
+              (.ids | type == "array" and unique == . and all(.[]; type == "string" and test("^[0-9a-f]+-[0-9a-f]+$"))) and
+              (.projects | map({project, files})) == [
+                {project: "api", files: ["authorization.spec.ts"]},
+                {project: "chromium-desktop", files: ["authentication.spec.ts"]},
+                {project: "chromium-mobile", files: ["authentication.spec.ts"]}
+              ] and
+              (.projects | map(.count) | add) == .counts.selected and
+              .projects[0].count >= 31 and .projects[1].count >= 16 and .projects[2].count >= 16
+            )
+          ' > /tmp/auth-api-smoke-public/receipt.json
+      - name: Upload the privacy-safe Auth and API smoke receipt
+        if: matrix.shard == 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: auth-api-smoke-${{ github.run_attempt }}
+          path: /tmp/auth-api-smoke-public/
+          if-no-files-found: error
+      - name: Prepare the privacy-safe browser receipt
+        if: always()
+        env:
+          CIRCLE_SHA1: ${{ inputs.source_sha }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ inputs.browser_shards }}
+        run: |
+          if [[ -d /tmp/member-browser-artifacts ]]; then
+            node scripts/qa/public-receipt.mjs /tmp/member-browser-artifacts /tmp/member-browser-public
+            jq -e '.cleanup == "passed" and .build.action == "reuse"' /tmp/member-browser-artifacts/manifest.json >/dev/null
+          fi
+          if [[ "$SHARD_TOTAL" == 2 || "$SHARD_TOTAL" == 4 ]]; then
+            jq -e '[.[].id] | select(length > 0 and all(.[]; type == "string" and test("^[0-9a-f-]+$")))' \
+              /tmp/member-browser-artifacts/inventory.json > /tmp/member-browser-public/test-ids.json
+            if [[ "$SHARD" == 1 ]]; then
+              jq -e '[.[].id] | select(length > 0 and all(.[]; type == "string" and test("^[0-9a-f-]+$")))' \
+                /tmp/browser-inventory/inventory.json > /tmp/member-browser-public/expected-ids.json
+            fi
+          fi
+      - name: Upload the privacy-safe browser receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: member-browser-shard-${{ matrix.shard }}
+          path: /tmp/member-browser-public
+          if-no-files-found: error
+
   validation-gate:
-    needs: [plan, validate]
+    needs: [plan, web-validation, api-unit-validation, api-e2e-validation, delivery-validation, database-validation, candidate-catalog, member-browser-validation]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
-      - name: Require every selected validation job to pass
+      - name: Check out CI policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the authorized outcome of every validation job
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          VALIDATION_RESULT: ${{ needs.validate.result }}
-        run: test "$PLAN_RESULT" = success && test "$VALIDATION_RESULT" = success
+          PLAN: ${{ needs.plan.outputs.policy }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { checkJobPolicy } from './scripts/check-job-policy.mjs';
+          const needs = JSON.parse(process.env.NEEDS);
+          const policy = { plan: true, ...JSON.parse(process.env.PLAN) };
+          checkJobPolicy(policy, Object.fromEntries(Object.entries(needs).map(([job, value]) => [job, value.result])));
+          EOF
 
       - name: Download browser shard receipts
-        if: inputs.browser_shards == '4'
+        if: needs.plan.outputs.member_browser_validation == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: member-browser-shard-*
           path: browser-receipts
-
       - name: Verify every Member browser test passed exactly once
-        if: inputs.browser_shards == '4'
+        if: needs.plan.outputs.member_browser_validation == 'true'
         env:
+          SHARD_TOTAL: ${{ inputs.browser_shards }}
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          for shard in 1 2 3 4; do
+          for ((shard=1; shard<=SHARD_TOTAL; shard++)); do
             dir="browser-receipts/member-browser-shard-$shard"
             count="$(jq -e 'length | select(. > 0)' "$dir/test-ids.json")"
             jq -e --arg sha "$SOURCE_SHA" --argjson count "$count" '
@@ -447,17 +885,15 @@ jobs:
             and ($actual | sort) == ($all | sort)
           ' browser-receipts/member-browser-shard-*/test-ids.json >/dev/null
           count="$(jq length browser-receipts/member-browser-shard-1/expected-ids.json)"
-          printf 'Verified %s distinct Member browser tests across four shards for %s.\n' "$count" "$SOURCE_SHA"
-
+          printf 'Verified %s distinct Member browser tests across %s shards for %s.\n' "$count" "$SHARD_TOTAL" "$SOURCE_SHA"
       - name: Download the current Auth and API smoke receipt
-        if: inputs.browser_shards == '4'
+        if: needs.plan.outputs.member_browser_validation == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: auth-api-smoke-${{ github.run_attempt }}*
           path: smoke-receipts
-
       - name: Require all discovered Auth and API smoke cases to pass
-        if: inputs.browser_shards == '4'
+        if: needs.plan.outputs.member_browser_validation == 'true'
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
@@ -485,38 +921,29 @@ jobs:
               .projects[0].count >= 31 and .projects[1].count >= 16 and .projects[2].count >= 16)
           ' "${receipts[0]}/receipt.json" >/dev/null
 
-  report-finish:
-    needs: [report-start, validation-gate]
-    if: always() && inputs.report_status && needs.report-start.result == 'success'
+  publish-gitlab-status:
+    needs: [plan, validation-gate]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.validation_profile == 'full' && inputs.report_status && vars.GITLAB_STATUS_CUTOVER == 'enabled' && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: gitlab-status
+    environment: gitlab-status-publisher
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Publish the final status for the exact GitLab revision
+      - name: Check out CI policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the run and publish the exact GitLab revision
         env:
+          GH_TOKEN: ${{ github.token }}
+          GITLAB_STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
           SOURCE_REF: ${{ inputs.source_ref }}
           SOURCE_SHA: ${{ inputs.source_sha }}
-          STATUS_TOKEN: ${{ secrets.GITLAB_STATUS_TOKEN }}
+          MERGE_REQUEST_IID: ${{ inputs.merge_request_iid }}
+          BROWSER_SHARDS: ${{ inputs.browser_shards }}
+          PLAN: ${{ needs.plan.outputs.policy }}
           GATE_RESULT: ${{ needs.validation-gate.result }}
-        run: |
-          case "$GATE_RESULT" in
-            success) status=success ;;
-            cancelled) status=canceled ;;
-            *) status=failed ;;
-          esac
-          test -n "$STATUS_TOKEN" || { echo 'Set GITLAB_STATUS_TOKEN in the gitlab-status environment.' >&2; exit 1; }
-          for attempt in 1 2 3; do
-            code="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
-              --request POST --header "PRIVATE-TOKEN: $STATUS_TOKEN" \
-              --data-urlencode "state=$status" --data-urlencode 'name=Blacksmith / Gymtrack validation' \
-              --data-urlencode "ref=${SOURCE_REF#refs/heads/}" \
-              --data-urlencode "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-              "https://gitlab.com/api/v4/projects/86933795/statuses/$SOURCE_SHA")"
-            case "$code" in
-              201) exit 0 ;;
-              409) sleep "$attempt" ;;
-              *) printf 'GitLab rejected the commit status (HTTP %s).\n' "$code" >&2; exit 1 ;;
-            esac
-          done
-          echo 'GitLab commit status remained locked.' >&2
-          exit 1
+        run: node scripts/publish-gitlab-status.mjs

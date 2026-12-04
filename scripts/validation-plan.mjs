@@ -33,7 +33,7 @@ export function validationPlan({ sourceBranch, baseShas, rawDiff }) {
   const baseSha = baseShas.length === 1 && /^[a-f0-9]{40}$/.test(baseShas[0]) ? baseShas[0] : null;
   const result = { baseSha, diffSha256 };
   if (sourceBranch === 'develop' || sourceBranch === 'main') {
-    return { ...result, ...all, catalog: sourceBranch === 'develop', eligibilityClass: 'protected-branch' };
+    return { ...result, ...all, eligibilityClass: 'protected-branch' };
   }
   if (!baseSha || !records || records.some(({ path }) =>
     !markdown.test(path) && !Object.values(scope).some(pattern => pattern.test(path)))) {
@@ -47,5 +47,17 @@ export function validationPlan({ sourceBranch, baseShas, rawDiff }) {
     web: flags.web || flags.browser,
     api: flags.api || flags.browser,
     eligibilityClass: 'feature-diff',
+  };
+}
+
+export function jobPolicy(plan) {
+  return {
+    'web-validation': plan.web,
+    'api-unit-validation': plan.api,
+    'api-e2e-validation': plan.apiE2e,
+    'delivery-validation': plan.delivery,
+    'database-validation': plan.db,
+    'candidate-catalog': plan.catalog,
+    'member-browser-validation': plan.browser,
   };
 }

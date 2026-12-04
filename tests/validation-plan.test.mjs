@@ -37,6 +37,6 @@ test('protected branches always run the applicable validation', () => {
   for (const sourceBranch of ['develop', 'main']) {
     const result = classify(['docs/ci-cd.md'], { sourceBranch });
     for (const key of ['web', 'api', 'db', 'browser']) assert.equal(result[key], true);
-    assert.equal(result.catalog, sourceBranch === 'develop');
+    assert.equal(result.catalog, true);
   }
 });
