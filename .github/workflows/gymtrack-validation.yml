@@ -352,6 +352,15 @@ jobs:
           git update-ref refs/ci/history/develop refs/remotes/origin/develop
           git update-ref refs/ci/history/main refs/remotes/origin/main
           printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: pnpm-v3-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
@@ -413,6 +422,15 @@ jobs:
           git update-ref refs/ci/history/develop refs/remotes/origin/develop
           git update-ref refs/ci/history/main refs/remotes/origin/main
           printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm packages for this source branch
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: pnpm-v3-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
@@ -427,7 +445,7 @@ jobs:
   database-validation:
     needs: plan
     if: needs.plan.outputs.database_validation == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -627,7 +645,7 @@ jobs:
   member-browser-validation:
     needs: [plan, web-validation, api-unit-validation]
     if: needs.plan.outputs.member_browser_validation == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
