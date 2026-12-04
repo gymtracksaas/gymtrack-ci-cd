@@ -1,5 +1,6 @@
 FROM postgres:17.11-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
 
+LABEL org.opencontainers.image.source=https://github.com/EGA-BUILDS/gymtrack-ci-cd
 ENV COREPACK_HOME=/opt/corepack \
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
     NEXT_TELEMETRY_DISABLED=1
