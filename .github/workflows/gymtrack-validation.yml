@@ -120,7 +120,7 @@ jobs:
   web-validation:
     needs: plan
     if: needs.plan.outputs.web_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -226,7 +226,7 @@ jobs:
   api-unit-validation:
     needs: plan
     if: needs.plan.outputs.api_unit_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -459,7 +459,7 @@ jobs:
   database-validation:
     needs: plan
     if: needs.plan.outputs.database_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -535,7 +535,7 @@ jobs:
   candidate-catalog:
     needs: plan
     if: needs.plan.outputs.candidate_catalog == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -659,7 +659,7 @@ jobs:
   member-browser-validation:
     needs: [plan, web-validation, api-unit-validation]
     if: needs.plan.outputs.member_browser_validation == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604-arm
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
