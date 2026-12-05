@@ -436,6 +436,8 @@ jobs:
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Check for unused code and exports
+        run: pnpm knip
       - name: Validate delivery scripts and migration history
         run: |
           pnpm check:contract
