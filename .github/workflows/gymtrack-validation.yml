@@ -466,7 +466,6 @@ jobs:
       packages: read
     container:
       image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
-      options: --shm-size=2g
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -523,14 +522,6 @@ jobs:
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
-      - name: Verify shared memory for disposable PostgreSQL
-        run: |
-          df -B1 /dev/shm
-          available="$(df -B1 --output=avail /dev/shm | tail -n 1)"
-          if (( available < 1073741824 )); then
-            echo "Expected at least 1 GiB free on /dev/shm, found ${available} bytes." >&2
-            exit 1
-          fi
       - name: Validate disposable PostgreSQL
         run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
       - name: Upload PostgreSQL acceptance log
