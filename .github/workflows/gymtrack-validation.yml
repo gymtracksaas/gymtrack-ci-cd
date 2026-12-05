@@ -48,7 +48,7 @@ defaults:
 jobs:
   plan:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -120,13 +120,13 @@ jobs:
   web-validation:
     needs: plan
     if: needs.plan.outputs.web_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -210,17 +210,29 @@ jobs:
           path: /tmp/browser-build/
           retention-days: 1
           if-no-files-found: error
+      - name: Report container memory and OOM counters
+        if: always()
+        working-directory: .
+        run: |
+          grep -E '^Mem(Total|Available):' /proc/meminfo
+          grep -E '^oom_kill ' /proc/vmstat || true
+          for metric in max current peak events pressure; do
+            file="/sys/fs/cgroup/memory.$metric"
+            if [[ -r "$file" ]]; then
+              grep -H . "$file"
+            fi
+          done
 
   api-unit-validation:
     needs: plan
     if: needs.plan.outputs.api_unit_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -302,13 +314,13 @@ jobs:
   api-e2e-validation:
     needs: plan
     if: needs.plan.outputs.api_e2e_validation == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -372,13 +384,13 @@ jobs:
   delivery-validation:
     needs: plan
     if: needs.plan.outputs.delivery_validation == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -447,13 +459,14 @@ jobs:
   database-validation:
     needs: plan
     if: needs.plan.outputs.database_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
+      options: --shm-size=2g
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -510,6 +523,14 @@ jobs:
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Verify shared memory for disposable PostgreSQL
+        run: |
+          df -B1 /dev/shm
+          available="$(df -B1 --output=avail /dev/shm | tail -n 1)"
+          if (( available < 1073741824 )); then
+            echo "Expected at least 1 GiB free on /dev/shm, found ${available} bytes." >&2
+            exit 1
+          fi
       - name: Validate disposable PostgreSQL
         run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
       - name: Upload PostgreSQL acceptance log
@@ -523,13 +544,13 @@ jobs:
   candidate-catalog:
     needs: plan
     if: needs.plan.outputs.candidate_catalog == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2604-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -647,14 +668,14 @@ jobs:
   member-browser-validation:
     needs: [plan, web-validation, api-unit-validation]
     if: needs.plan.outputs.member_browser_validation == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: blacksmith-4vcpu-ubuntu-2604-arm
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
       packages: read
       contents: read
     container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:cb2ee3d20925b91ea60cd685979839be5c4a3a7b185e61cc218e237fea1cd015
+      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -859,11 +880,23 @@ jobs:
           name: member-browser-shard-${{ matrix.shard }}
           path: /tmp/member-browser-public
           if-no-files-found: error
+      - name: Report container memory and OOM counters
+        if: always()
+        working-directory: .
+        run: |
+          grep -E '^Mem(Total|Available):' /proc/meminfo
+          grep -E '^oom_kill ' /proc/vmstat || true
+          for metric in max current peak events pressure; do
+            file="/sys/fs/cgroup/memory.$metric"
+            if [[ -r "$file" ]]; then
+              grep -H . "$file"
+            fi
+          done
 
   validation-gate:
     needs: [plan, web-validation, api-unit-validation, api-e2e-validation, delivery-validation, database-validation, candidate-catalog, member-browser-validation]
     if: always() && !cancelled()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -951,7 +984,7 @@ jobs:
   publish-gitlab-status:
     needs: [plan, validation-gate]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.validation_profile == 'full' && inputs.report_status && (vars.GITLAB_STATUS_CUTOVER == 'enabled' || (vars.GITLAB_STATUS_CUTOVER == 'proof' && inputs.merge_request_iid == '244')) && needs.plan.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     environment: gitlab-status-publisher
     permissions:
