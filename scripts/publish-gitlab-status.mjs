@@ -145,10 +145,9 @@ async function publish(env) {
   const posted = await gitlab(`statuses/${sourceSha}`, {
     state,
     name: 'Blacksmith / Gymtrack validation',
-    ref: sourceBranch,
     target_url: `https://github.com/${repository}/actions/runs/${runId}`,
     description: state === 'success' ? 'Verified full validation' : 'Required validation failed',
-    ...(pipelineId ? { pipeline_id: pipelineId } : {}),
+    ...(pipelineId ? { pipeline_id: pipelineId } : { ref: sourceBranch }),
   });
   if (posted.sha !== sourceSha || posted.status !== state) throw new Error('Unexpected GitLab status');
   console.log(`Published ${state} for GitLab revision ${sourceSha}.`);
