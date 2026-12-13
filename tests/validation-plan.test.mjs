@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validationPlan } from '../scripts/validation-plan.mjs';
+import { jobPolicy, managedRunnerFor, validationPlan } from '../scripts/validation-plan.mjs';
 
 const regularEdit = ':100644 100644 abcd012 9876fed M';
 const classify = (paths, options = {}) => validationPlan({
@@ -16,10 +16,12 @@ const assertFlags = (result, expected, eligibilityClass = 'feature-diff') => {
   for (const key of keys) assert.equal(result[key], Boolean(expected[key]), key);
 };
 
-test('all-docs MRs skip all Blacksmith and api-e2e stages', () => {
+test('all-docs MRs including agent skill markdown skip all managed and api-e2e stages', () => {
   const result = classify([
     'AGENTS.md',
     'REVIEW.md',
+    '.agents/skills/triage/SKILL.md',
+    '.agent/skills/impeccable/SKILL.md',
     '.gitlab/issue_templates/Agent Task.md',
     '.gitlab/merge_request_templates/Default.md',
     'tests/e2e/README.md',
@@ -59,6 +61,7 @@ test('runtime and schema scopes trigger their required stages and decouple apiE2
 test('unknown paths, journey-runner tests, traversal, invalid modes, and uncertain merge bases fail closed', () => {
   const cases = [
     classify(['scripts/dev/check-diff-standards.mjs']),
+    classify(['.agents/skills/triage/run.sh']),
     classify(['scripts/qa/run-journeys.mjs']),
     classify(['scripts/tests/run-journeys.test.mjs']),
     classify(['package.json']),
@@ -77,4 +80,20 @@ test('protected branches always run all validation stages', () => {
   for (const sourceBranch of ['develop', 'main']) {
     assertFlags(classify(['docs/ci-cd.md'], { sourceBranch }), allTrue, 'protected-branch');
   }
+});
+
+test('managedRunnerFor maps only allowlisted providers and fails closed on unknown values', () => {
+  assert.equal(managedRunnerFor(), 'avrea-ubuntu-24.04-2-vcpu');
+  assert.equal(managedRunnerFor('avrea'), 'avrea-ubuntu-24.04-2-vcpu');
+  assert.equal(managedRunnerFor('blacksmith'), 'blacksmith-2vcpu-ubuntu-2604');
+  assert.throws(() => managedRunnerFor('ubicloud'), /Unsupported runner provider/);
+  assert.throws(() => managedRunnerFor(''), /Unsupported runner provider/);
+  assert.deepEqual(Object.keys(jobPolicy({})), [
+    'web-validation',
+    'api-unit-validation',
+    'delivery-validation',
+    'database-validation',
+    'candidate-catalog',
+    'member-browser-validation',
+  ]);
 });

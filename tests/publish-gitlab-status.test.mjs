@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkLiveRevision, checkPassingJobs, checkRun } from '../scripts/publish-gitlab-status.mjs';
+import { checkLiveRevision, checkPassingJobs, checkRun, statusBinding } from '../scripts/publish-gitlab-status.mjs';
 import { gateJobs } from '../scripts/check-job-policy.mjs';
 
 const sourceSha = 'a'.repeat(40);
@@ -58,4 +58,22 @@ test('a stale GitLab SHA, draft, or mismatched workflow cannot publish', () => {
     display_title: `Gymtrack · ${binding.sourceRef} · ${sourceSha} · full · browser ×2` };
   assert.doesNotThrow(() => checkRun(run, binding));
   assert.throws(() => checkRun({ ...run, head_sha: sourceSha }, binding), /does not match/);
+});
+
+test('the publisher and the plan share one branch-name rule', () => {
+  const environment = {
+    GITHUB_REPOSITORY: 'EGA-BUILDS/gymtrack-ci-cd', GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '150', GITHUB_SHA: workflowSha, SOURCE_SHA: sourceSha, MERGE_REQUEST_IID: '42', BROWSER_SHARDS: '4',
+  };
+  assert.equal(statusBinding({ ...environment, SOURCE_REF: 'refs/heads/release/1.2.0' }).sourceBranch,
+    'release/1.2.0');
+  assert.equal(statusBinding({ ...environment, MERGE_REQUEST_IID: undefined, SOURCE_REF: 'refs/heads/develop' })
+    .protectedBranch, true);
+  assert.throws(() => statusBinding({ ...environment, SOURCE_REF: 'refs/heads/develop' }),
+    /Invalid workflow or GitLab revision binding/);
+  for (const ref of ['refs/heads/', 'refs/heads/../heads/develop', 'refs/heads/a..b', 'refs/heads/.hidden',
+    'refs/heads/a b', 'refs/heads/a\\b']) {
+    assert.throws(() => statusBinding({ ...environment, SOURCE_REF: ref }),
+      /Invalid workflow or GitLab revision binding/, ref);
+  }
 });

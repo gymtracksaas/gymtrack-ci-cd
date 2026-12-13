@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkJobPolicy, checkPolicyShape } from './check-job-policy.mjs';
+import { sourceBranchPattern } from './validation-plan.mjs';
 
 const repository = 'EGA-BUILDS/gymtrack-ci-cd';
 const workflowId = 435677871;
@@ -16,7 +17,7 @@ export function statusBinding(env) {
   const protectedBranch = sourceBranch === 'develop' || sourceBranch === 'main';
   if (repo !== repository || workflowRef !== 'refs/heads/main' || attempt !== '1' ||
       !positiveInteger.test(runId) || !shaPattern.test(workflowSha) || !shaPattern.test(sourceSha) ||
-      !sourceRef?.startsWith('refs/heads/') || !/^[a-zA-Z0-9][a-zA-Z0-9/_-]*$/.test(sourceBranch) ||
+      !sourceRef?.startsWith('refs/heads/') || !sourceBranchPattern.test(sourceBranch) ||
       !['2', '4'].includes(shards) || (protectedBranch ? Boolean(iid) : !positiveInteger.test(iid))) {
     throw new Error('Invalid workflow or GitLab revision binding');
   }

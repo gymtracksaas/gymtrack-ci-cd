@@ -29,6 +29,11 @@ on:
       merge_request_iid:
         description: GitLab merge request IID for a merge-ready feature branch
         type: string
+      runner_provider:
+        description: Managed runner provider for heavy validation jobs
+        default: avrea
+        type: choice
+        options: [avrea, blacksmith]
 
 permissions: {}
 
@@ -56,6 +61,9 @@ jobs:
     outputs:
       policy: ${{ steps.route.outputs.policy }}
       shards: ${{ steps.route.outputs.shards }}
+      managed_runner: ${{ steps.route.outputs.managed_runner }}
+      runner_provider: ${{ steps.route.outputs.runner_provider }}
+      develop_cache_write: ${{ steps.route.outputs.develop_cache_write }}
       base_sha: ${{ steps.route.outputs.base_sha }}
       diff_sha256: ${{ steps.route.outputs.diff_sha256 }}
       eligibility_class: ${{ steps.route.outputs.eligibility_class }}
@@ -115,12 +123,13 @@ jobs:
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           BROWSER_SHARDS: ${{ inputs.browser_shards }}
           REPORT_STATUS: ${{ inputs.report_status }}
+          RUNNER_PROVIDER: ${{ inputs.runner_provider }}
         run: node scripts/workflow-plan.mjs
 
   web-validation:
     needs: plan
     if: needs.plan.outputs.web_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -173,22 +182,41 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-      - name: Cache Next.js build data for this source branch
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
+      - name: Cache Next.js build data (develop write)
+        if: needs.plan.outputs.develop_cache_write == 'true'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: app-source/apps/web/.next/cache
-          key: next-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/apps/web/**') }}
-          restore-keys: next-v3-${{ inputs.source_ref }}-${{ runner.arch }}-
+          key: next-v4-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/apps/web/**') }}
+          restore-keys: |
+            next-v4-refs/heads/develop-${{ runner.arch }}-
+            next-v3-refs/heads/develop-${{ runner.arch }}-
+      - name: Restore Next.js build data (read-only)
+        if: needs.plan.outputs.develop_cache_write != 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: app-source/apps/web/.next/cache
+          key: next-v4-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/apps/web/**') }}
+          restore-keys: |
+            next-v4-refs/heads/develop-${{ runner.arch }}-
+            next-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Validate web
         env:
           NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:5599
@@ -226,7 +254,7 @@ jobs:
   api-unit-validation:
     needs: plan
     if: needs.plan.outputs.api_unit_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -279,16 +307,23 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Validate API units and build
         run: |
           pnpm lint:api
@@ -310,76 +345,6 @@ jobs:
           path: /tmp/browser-build/
           retention-days: 1
           if-no-files-found: error
-
-  api-e2e-validation:
-    needs: plan
-    if: needs.plan.outputs.api_e2e_validation == 'true'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 65
-    environment: gitlab-checkout
-    permissions:
-      packages: read
-    container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
-    defaults:
-      run:
-        working-directory: app-source
-        shell: bash
-    steps:
-      - name: Fetch and verify GitLab source
-        working-directory: .
-        env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
-          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
-        run: |
-          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          git check-ref-format "$SOURCE_REF"
-          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
-            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
-            exit 1
-          fi
-          mkdir app-source
-          cd app-source
-          git init --quiet
-          git remote add origin https://gitlab.com/trackgym101/gymsas.git
-          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
-          printf '::add-mask::%s\n' "$auth"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
-            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
-              '+refs/heads/develop:refs/remotes/origin/develop' \
-              '+refs/heads/main:refs/remotes/origin/main'
-          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
-          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
-            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
-            exit 1
-          }
-          git checkout --quiet --detach "$SOURCE_SHA"
-          git update-ref refs/ci/history/develop refs/remotes/origin/develop
-          git update-ref refs/ci/history/main refs/remotes/origin/main
-          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
-      - name: Locate pnpm store
-        id: pnpm-store
-        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-          restore-keys: pnpm-v3-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-      - name: Install pinned dependencies
-        run: |
-          test "$(node --version)" = v24.18.0
-          test "$(pnpm --version)" = 11.15.0
-          pnpm install --frozen-lockfile
-      - name: Validate API HTTP
-        run: pnpm test:e2e:api
 
   delivery-validation:
     needs: plan
@@ -437,17 +402,23 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-          restore-keys: pnpm-v3-refs/heads/develop-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Check for unused code and exports
         run: pnpm knip
       - name: Validate delivery scripts and migration history
@@ -455,11 +426,14 @@ jobs:
           pnpm check:contract
           pnpm test:delivery
           node scripts/db/check-history.mjs --prefetched develop main
+      - name: Validate API HTTP
+        if: needs.plan.outputs.api_e2e_validation == 'true'
+        run: pnpm test:e2e:api
 
   database-validation:
     needs: plan
     if: needs.plan.outputs.database_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -512,16 +486,23 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Validate disposable PostgreSQL
         run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
       - name: Upload PostgreSQL acceptance log
@@ -535,7 +516,7 @@ jobs:
   candidate-catalog:
     needs: plan
     if: needs.plan.outputs.candidate_catalog == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -588,16 +569,23 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Generate and verify candidate catalogs
         run: |
           chown -R postgres:postgres "$PWD"
@@ -659,7 +647,7 @@ jobs:
   member-browser-validation:
     needs: [plan, web-validation, api-unit-validation]
     if: needs.plan.outputs.member_browser_validation == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -723,16 +711,23 @@ jobs:
       - name: Locate pnpm store
         id: pnpm-store
         run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages for this source branch
+      - name: Cache pnpm packages
+        id: pnpm-cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v3-${{ inputs.source_ref }}-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
+          restore-keys: |
+            pnpm-v4-${{ runner.arch }}-
+            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Install pinned dependencies
         run: |
           test "$(node --version)" = v24.18.0
           test "$(pnpm --version)" = 11.15.0
           pnpm install --frozen-lockfile
+      - name: Prune unreferenced pnpm store entries on cache miss
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        run: pnpm store prune
       - name: Download this run's build outputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -762,7 +757,7 @@ jobs:
           test -x /usr/lib/postgresql/17/bin/pg_ctl
           test -x /usr/lib/postgresql/17/bin/psql
           install -d -o postgres -g postgres /tmp/member-browser-home /tmp/member-browser-artifacts
-          if [[ "$SHARD" == 1 ]]; then
+          if [[ ("$SHARD_TOTAL" == 4 && "$SHARD" == 3) || ("$SHARD_TOTAL" == 2 && "$SHARD" == 2) ]]; then
             pnpm lint:e2e
             pnpm typecheck:e2e
           fi
@@ -782,7 +777,7 @@ jobs:
             E2E_ARTIFACT_ROOT=/tmp/member-browser-artifacts \
             timeout --signal=TERM --kill-after=30s 45m node scripts/qa/run-journeys.mjs --reuse-build "${shard_args[@]}"
       - name: Run required Auth and API smoke
-        if: matrix.shard == 1
+        if: (inputs.browser_shards == '4' && matrix.shard == 3) || (inputs.browser_shards == '2' && matrix.shard == 2)
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
@@ -837,7 +832,7 @@ jobs:
             )
           ' > /tmp/auth-api-smoke-public/receipt.json
       - name: Upload the privacy-safe Auth and API smoke receipt
-        if: matrix.shard == 1
+        if: (inputs.browser_shards == '4' && matrix.shard == 3) || (inputs.browser_shards == '2' && matrix.shard == 2)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           retention-days: 7
@@ -885,7 +880,7 @@ jobs:
           done
 
   validation-gate:
-    needs: [plan, web-validation, api-unit-validation, api-e2e-validation, delivery-validation, database-validation, candidate-catalog, member-browser-validation]
+    needs: [plan, web-validation, api-unit-validation, delivery-validation, database-validation, candidate-catalog, member-browser-validation]
     if: always() && !cancelled()
     runs-on: ubuntu-slim
     timeout-minutes: 5
