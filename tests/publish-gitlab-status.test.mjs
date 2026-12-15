@@ -20,8 +20,8 @@ test('the protected job inventory rejects a failure, missing shard, or changed a
   assert.doesNotThrow(() => checkPassingJobs(receipt(inventory()), policy, binding));
   assert.throws(() => checkPassingJobs(receipt(inventory().slice(0, -1)), policy, binding), /Required browser shard/);
   const failed = inventory();
-  failed.find(item => item.name === 'web-validation').conclusion = 'failure';
-  assert.throws(() => checkPassingJobs(receipt(failed), policy, binding), /web-validation/);
+  failed.find(item => item.name === 'app-validation').conclusion = 'failure';
+  assert.throws(() => checkPassingJobs(receipt(failed), policy, binding), /app-validation/);
   const rerun = inventory();
   rerun[0].run_attempt = 2;
   assert.throws(() => checkPassingJobs(receipt(rerun), policy, binding), /identity/);
@@ -29,9 +29,9 @@ test('the protected job inventory rejects a failure, missing shard, or changed a
 
 test('only the trusted plan can authorize a skip', () => {
   const jobs = inventory();
-  jobs.find(item => item.name === 'candidate-catalog').conclusion = 'skipped';
-  assert.throws(() => checkPassingJobs(receipt(jobs), policy, binding), /candidate-catalog/);
-  const selective = { ...policy, 'candidate-catalog': false };
+  jobs.find(item => item.name === 'database-validation').conclusion = 'skipped';
+  assert.throws(() => checkPassingJobs(receipt(jobs), policy, binding), /database-validation/);
+  const selective = { ...policy, 'database-validation': false };
   assert.doesNotThrow(() => checkPassingJobs(receipt(jobs), selective, binding));
   assert.throws(() => checkPassingJobs(receipt(jobs), selective,
     { ...binding, protectedBranch: true }), /Unexpected skip/);

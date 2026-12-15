@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 const docsOnly = /^(?:(?:docs\/|\.agents\/|\.agent\/|\.claude\/|\.cursor\/|scripts\/delivery\/fixtures\/|apps\/(?:web|api)\/|supabase\/migrations\/|tests\/e2e\/|\.gitlab\/(?:issue|merge_request)_templates\/)[\w ./-]+\.md|(?:README|CONTEXT|PRODUCT|DESIGN|AGENTS|CLAUDE|CODE-STANDARDS|REVIEW)\.md)$/;
-const offlineScripts = /^scripts\/(?:(?:delivery|observability|ci)\/[\w./-]+|tests\/(?!run-journeys\.test\.mjs$)[\w./-]+)$/;
+const offlineScripts = /^(?:scripts\/(?:(?:delivery|observability|ci|perf)\/[\w./-]+|tests\/(?!run-journeys\.test\.mjs$)[\w./-]+)|tests\/performance\/[\w./-]+|\.env\.loadtest\.example)$/;
 const rules = [
   [docsOnly, {}],
   [offlineScripts, {}],
@@ -69,6 +69,11 @@ const managedRunners = {
   blacksmith: 'blacksmith-2vcpu-ubuntu-2604',
 };
 
+const databaseRunners = {
+  avrea: 'avrea-ubuntu-24.04-1-vcpu',
+  blacksmith: 'blacksmith-2vcpu-ubuntu-2604',
+};
+
 export const sourceBranchPattern = /^[a-zA-Z0-9](?!.*(?:\.\.|\/\/|@\{))(?!.*\.lock(?:$|\/))(?!.*[./]$)[a-zA-Z0-9._/-]*$/;
 
 export function managedRunnerFor(provider = 'avrea') {
@@ -78,13 +83,18 @@ export function managedRunnerFor(provider = 'avrea') {
   return managedRunners[provider];
 }
 
+export function databaseRunnerFor(provider = 'avrea') {
+  if (!Object.hasOwn(databaseRunners, provider)) {
+    throw new Error(`Unsupported runner provider: ${provider}`);
+  }
+  return databaseRunners[provider];
+}
+
 export function jobPolicy(plan) {
   return {
-    'web-validation': plan.web,
-    'api-unit-validation': plan.api,
-    'delivery-validation': plan.delivery,
-    'database-validation': plan.db,
-    'candidate-catalog': plan.catalog,
-    'member-browser-validation': plan.browser,
+    'app-validation': Boolean(plan.web || plan.api),
+    'delivery-validation': Boolean(plan.delivery),
+    'database-validation': Boolean(plan.db || plan.catalog),
+    'member-browser-validation': Boolean(plan.browser),
   };
 }

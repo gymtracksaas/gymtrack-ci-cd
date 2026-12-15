@@ -8,15 +8,17 @@ import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/workflow-plan.mjs', import.meta.url));
 const managedJobs = [
-  'web-validation',
-  'api-unit-validation',
+  'app-validation',
   'delivery-validation',
   'database-validation',
-  'candidate-catalog',
   'member-browser-validation',
 ];
 const managedRunners = {
   avrea: 'avrea-ubuntu-24.04-2-vcpu',
+  blacksmith: 'blacksmith-2vcpu-ubuntu-2604',
+};
+const databaseRunners = {
+  avrea: 'avrea-ubuntu-24.04-1-vcpu',
   blacksmith: 'blacksmith-2vcpu-ubuntu-2604',
 };
 const git = (cwd, ...args) => execFileSync('git', args,
@@ -89,12 +91,13 @@ const assertFullContract = (outputs, { base }) => {
   return policy;
 };
 
-test('the default avrea provider resolves to the 2-vCPU managed label', () => {
+test('the default avrea provider resolves to the 2-vCPU managed label and 1-vCPU database label', () => {
   withRepository(['apps/web/src/app/page.tsx'], {}, (repo) => {
     const { status, stderr, outputs } = feature(repo);
     assert.equal(status, 0, stderr);
     assert.equal(outputs.runner_provider, 'avrea');
     assert.equal(outputs.managed_runner, managedRunners.avrea);
+    assert.equal(outputs.database_runner, databaseRunners.avrea);
     assert.equal(outputs.develop_cache_write, 'false');
     assert.match(outputs.eligibility_class, /^feature-diff$/);
     assertFullContract(outputs, { base: repo.base });
@@ -107,6 +110,7 @@ test('blacksmith is the only alternative managed provider', () => {
     assert.equal(status, 0, stderr);
     assert.equal(outputs.runner_provider, 'blacksmith');
     assert.equal(outputs.managed_runner, managedRunners.blacksmith);
+    assert.equal(outputs.database_runner, databaseRunners.blacksmith);
   });
 });
 
@@ -128,9 +132,10 @@ test('the full profile derives the API HTTP, delivery, and catalog flags from th
     assert.equal(status, 0, stderr);
     const policy = assertFullContract(outputs, { base: repo.base });
     assert.equal(policy['delivery-validation'], true);
-    assert.equal(policy['candidate-catalog'], false);
+    assert.equal(policy['database-validation'], true);
     assert.equal(outputs.api_e2e_validation, 'true');
     assert.equal(outputs.api_unit_validation, 'true');
+    assert.equal(outputs.candidate_catalog, 'false');
     assert.deepEqual(JSON.parse(outputs.shards), [1, 2, 3, 4]);
   });
 });
@@ -153,6 +158,7 @@ test('a catalog-scoped diff adds the candidate catalog to the full profile', () 
     const policy = assertFullContract(outputs, { base: repo.base });
     for (const job of managedJobs) assert.equal(policy[job], true, job);
     assert.equal(outputs.api_e2e_validation, 'true');
+    assert.equal(outputs.candidate_catalog, 'true');
   });
 });
 
@@ -170,14 +176,14 @@ test('the shared develop profile is four shards, report-free, and never runs del
     assert.equal(outputs.develop_cache_write, 'true');
     assert.equal(outputs.eligibility_class, 'protected-branch');
     assert.deepEqual(policy, {
-      'web-validation': true,
-      'api-unit-validation': true,
+      'app-validation': true,
       'delivery-validation': false,
       'database-validation': true,
-      'candidate-catalog': false,
       'member-browser-validation': true,
     });
     assert.equal(outputs.api_e2e_validation, 'false');
+    assert.equal(outputs.web_validation, 'true');
+    assert.equal(outputs.api_unit_validation, 'true');
     assert.equal(outputs.delivery_validation, 'false');
     assert.equal(outputs.candidate_catalog, 'false');
   });

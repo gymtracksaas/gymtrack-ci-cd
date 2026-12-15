@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { jobPolicy, managedRunnerFor, sourceBranchPattern, validationPlan } from './validation-plan.mjs';
+import {
+  databaseRunnerFor, jobPolicy, managedRunnerFor, sourceBranchPattern, validationPlan,
+} from './validation-plan.mjs';
 
 const {
   SOURCE_REF, SOURCE_SHA, VALIDATION_PROFILE, BROWSER_SHARDS, REPORT_STATUS,
@@ -32,15 +34,20 @@ try {
 }
 const plan = validationPlan({ sourceBranch, baseShas, rawDiff });
 const managedRunner = managedRunnerFor(RUNNER_PROVIDER);
+const databaseRunner = databaseRunnerFor(RUNNER_PROVIDER);
 const full = VALIDATION_PROFILE === 'full';
 const policy = jobPolicy({ ...plan, delivery: full, catalog: full && plan.catalog });
 const output = {
   policy: JSON.stringify(policy),
   shards: JSON.stringify(Array.from({ length: Number(BROWSER_SHARDS) }, (_, index) => index + 1)),
   managed_runner: managedRunner,
+  database_runner: databaseRunner,
   runner_provider: RUNNER_PROVIDER,
   develop_cache_write: String(sourceBranch === 'develop'),
+  web_validation: String(plan.web),
+  api_unit_validation: String(plan.api),
   api_e2e_validation: String(full && plan.apiE2e),
+  candidate_catalog: String(full && plan.catalog),
   base_sha: plan.baseSha ?? '',
   diff_sha256: plan.diffSha256 ?? '',
   eligibility_class: plan.eligibilityClass,

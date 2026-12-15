@@ -12,20 +12,18 @@ JOBS = DOCUMENT["jobs"]
 DISPATCH = next(value for key, value in DOCUMENT.items() if key is True or key == "on")["workflow_dispatch"]
 
 MANAGED_RUNNER = "${{ needs.plan.outputs.managed_runner }}"
+DATABASE_RUNNER = "${{ needs.plan.outputs.database_runner }}"
 HEAVY_JOBS = [
-    "web-validation",
-    "api-unit-validation",
-    "database-validation",
-    "candidate-catalog",
-    "member-browser-validation",
-]
-PNPM_JOBS = [*HEAVY_JOBS, "delivery-validation"]
-INVENTORY = [
-    "web-validation",
-    "api-unit-validation",
+    "app-validation",
     "delivery-validation",
     "database-validation",
-    "candidate-catalog",
+    "member-browser-validation",
+]
+PNPM_JOBS = HEAVY_JOBS
+INVENTORY = [
+    "app-validation",
+    "delivery-validation",
+    "database-validation",
     "member-browser-validation",
 ]
 PNPM_KEY = "pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}"
@@ -49,12 +47,15 @@ class WorkflowInventoryTest(unittest.TestCase):
         self.assertEqual(provider["options"], ["avrea", "blacksmith"])
         plan_step = step("plan", "Compute full-MR validation plan")
         self.assertEqual(plan_step["env"]["RUNNER_PROVIDER"], "${{ inputs.runner_provider }}")
-        for name in ("managed_runner", "runner_provider", "develop_cache_write", "api_e2e_validation"):
+        for name in ("managed_runner", "database_runner", "runner_provider", "develop_cache_write",
+                     "app_validation", "api_e2e_validation"):
             self.assertIn(name, JOBS["plan"]["outputs"])
 
-    def test_only_the_heavy_jobs_use_the_managed_runner(self):
+    def test_only_the_heavy_jobs_use_the_managed_runners(self):
         managed = [name for name, job in JOBS.items() if job.get("runs-on") == MANAGED_RUNNER]
-        self.assertEqual(managed, HEAVY_JOBS)
+        self.assertEqual(managed, ["app-validation", "member-browser-validation"])
+        database = [name for name, job in JOBS.items() if job.get("runs-on") == DATABASE_RUNNER]
+        self.assertEqual(database, ["database-validation"])
         self.assertEqual(JOBS["delivery-validation"]["runs-on"], "ubuntu-24.04-arm")
         for name in ("plan", "validation-gate", "publish-gitlab-status"):
             self.assertEqual(JOBS[name]["runs-on"], "ubuntu-slim")
@@ -79,12 +80,14 @@ class WorkflowInventoryTest(unittest.TestCase):
                 self.assertLess(names.index("Install pinned dependencies"), names.index(prune["name"]))
 
     def test_next_cache_writes_only_on_develop_and_reads_elsewhere(self):
-        writer = step("web-validation", "Cache Next.js build data (develop write)")
-        self.assertEqual(writer["if"], "needs.plan.outputs.develop_cache_write == 'true'")
+        writer = step("app-validation", "Cache Next.js build data (develop write)")
+        self.assertEqual(writer["if"],
+                         "needs.plan.outputs.web_validation == 'true' && needs.plan.outputs.develop_cache_write == 'true'")
         self.assertEqual(writer["uses"], "actions/cache@5a3ec84eff668545956fd18022155c47e93e2684")
         self.assertEqual(writer["with"]["key"], NEXT_KEY)
-        reader = step("web-validation", "Restore Next.js build data (read-only)")
-        self.assertEqual(reader["if"], "needs.plan.outputs.develop_cache_write != 'true'")
+        reader = step("app-validation", "Restore Next.js build data (read-only)")
+        self.assertEqual(reader["if"],
+                         "needs.plan.outputs.web_validation == 'true' && needs.plan.outputs.develop_cache_write != 'true'")
         self.assertEqual(reader["uses"], "actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684")
         self.assertEqual(reader["with"]["key"], NEXT_KEY)
         for item in (writer, reader):
@@ -95,7 +98,44 @@ class WorkflowInventoryTest(unittest.TestCase):
         writes = [name for name, job in JOBS.items()
                   for item in job["steps"] if item.get("uses") == "actions/cache@5a3ec84eff668545956fd18022155c47e93e2684"
                   and ".next/cache" in str(item.get("with", {}).get("path", ""))]
-        self.assertEqual(writes, ["web-validation"])
+        self.assertEqual(writes, ["app-validation"])
+
+    def test_consolidated_jobs_keep_conditional_stages_and_single_browser_artifact(self):
+        app = JOBS["app-validation"]
+        self.assertEqual(app["if"], "needs.plan.outputs.app_validation == 'true'")
+        self.assertEqual(step("app-validation", "Validate web")["if"],
+                         "needs.plan.outputs.web_validation == 'true'")
+        self.assertEqual(step("app-validation", "Validate API units and build")["if"],
+                         "needs.plan.outputs.api_unit_validation == 'true'")
+        package = step("app-validation", "Package browser build")
+        self.assertEqual(package["if"], "needs.plan.outputs.member_browser_validation == 'true'")
+        self.assertIn("apps/web/.next", package["run"])
+        self.assertIn("apps/api/dist", package["run"])
+        self.assertIn("--exclude=apps/web/.next/cache", package["run"])
+        self.assertIn("sha256sum output.tar.gz > output.sha256", package["run"])
+        upload = step("app-validation", "Upload browser build")
+        self.assertEqual(upload["if"], "needs.plan.outputs.member_browser_validation == 'true'")
+        self.assertEqual(upload["with"]["name"], "browser-build-${{ github.run_attempt }}")
+        self.assertEqual(upload["with"]["retention-days"], 1)
+        database = JOBS["database-validation"]
+        self.assertEqual(step("database-validation", "Validate disposable PostgreSQL")["if"],
+                         "needs.plan.outputs.database_validation == 'true'")
+        self.assertEqual(step("database-validation", "Upload PostgreSQL acceptance log")["if"],
+                         "always() && needs.plan.outputs.database_validation == 'true'")
+        self.assertEqual(step("database-validation", "Generate and verify candidate catalogs")["if"],
+                         "needs.plan.outputs.candidate_catalog == 'true'")
+        self.assertEqual(step("database-validation", "Upload candidate catalogs")["if"],
+                         "needs.plan.outputs.candidate_catalog == 'true'")
+        for job in ("app-validation", "database-validation"):
+            report = step(job, "Report container memory and OOM counters")
+            self.assertEqual(report["if"], "always()")
+        self.assertEqual(JOBS["member-browser-validation"]["needs"], ["plan", "app-validation"])
+        download = step("member-browser-validation", "Download this run's build outputs")
+        self.assertEqual(download["with"]["name"], "browser-build-${{ github.run_attempt }}")
+        restore = step("member-browser-validation", "Restore and verify this run's build outputs")
+        self.assertIn("browser-build/source-sha", restore["run"])
+        self.assertIn("sha256sum --check output.sha256", restore["run"])
+        self.assertIn("tar -xzf browser-build/output.tar.gz -C app-source", restore["run"])
 
     def test_api_http_validation_runs_inside_delivery_validation(self):
         self.assertNotIn("api-e2e-validation", JOBS)

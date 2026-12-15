@@ -62,11 +62,13 @@ jobs:
       policy: ${{ steps.route.outputs.policy }}
       shards: ${{ steps.route.outputs.shards }}
       managed_runner: ${{ steps.route.outputs.managed_runner }}
+      database_runner: ${{ steps.route.outputs.database_runner }}
       runner_provider: ${{ steps.route.outputs.runner_provider }}
       develop_cache_write: ${{ steps.route.outputs.develop_cache_write }}
       base_sha: ${{ steps.route.outputs.base_sha }}
       diff_sha256: ${{ steps.route.outputs.diff_sha256 }}
       eligibility_class: ${{ steps.route.outputs.eligibility_class }}
+      app_validation: ${{ steps.route.outputs.app_validation }}
       web_validation: ${{ steps.route.outputs.web_validation }}
       api_unit_validation: ${{ steps.route.outputs.api_unit_validation }}
       api_e2e_validation: ${{ steps.route.outputs.api_e2e_validation }}
@@ -126,9 +128,9 @@ jobs:
           RUNNER_PROVIDER: ${{ inputs.runner_provider }}
         run: node scripts/workflow-plan.mjs
 
-  web-validation:
+  app-validation:
     needs: plan
-    if: needs.plan.outputs.web_validation == 'true'
+    if: needs.plan.outputs.app_validation == 'true'
     runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
@@ -192,7 +194,7 @@ jobs:
             pnpm-v4-${{ runner.arch }}-
             pnpm-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Cache Next.js build data (develop write)
-        if: needs.plan.outputs.develop_cache_write == 'true'
+        if: needs.plan.outputs.web_validation == 'true' && needs.plan.outputs.develop_cache_write == 'true'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: app-source/apps/web/.next/cache
@@ -201,7 +203,7 @@ jobs:
             next-v4-refs/heads/develop-${{ runner.arch }}-
             next-v3-refs/heads/develop-${{ runner.arch }}-
       - name: Restore Next.js build data (read-only)
-        if: needs.plan.outputs.develop_cache_write != 'true'
+        if: needs.plan.outputs.web_validation == 'true' && needs.plan.outputs.develop_cache_write != 'true'
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: app-source/apps/web/.next/cache
@@ -218,23 +220,33 @@ jobs:
         if: steps.pnpm-cache.outputs.cache-hit != 'true'
         run: pnpm store prune
       - name: Validate web
+        if: needs.plan.outputs.web_validation == 'true'
         env:
           NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:5599
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: local-fixture-publishable-key
           NEXT_PUBLIC_API_URL: http://127.0.0.1:5601
         run: pnpm check:web
+      - name: Validate API units and build
+        if: needs.plan.outputs.api_unit_validation == 'true'
+        run: |
+          pnpm lint:api
+          pnpm typecheck:api
+          pnpm test:api
+          pnpm build:api
       - name: Package browser build
+        if: needs.plan.outputs.member_browser_validation == 'true'
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          mkdir /tmp/browser-build
+          mkdir -p /tmp/browser-build
           printf '%s\n' "$SOURCE_SHA" > /tmp/browser-build/source-sha
-          tar -czf /tmp/browser-build/output.tar.gz --exclude=apps/web/.next/cache apps/web/.next
+          tar -czf /tmp/browser-build/output.tar.gz --exclude=apps/web/.next/cache apps/web/.next apps/api/dist
           (cd /tmp/browser-build && sha256sum output.tar.gz > output.sha256)
       - name: Upload browser build
+        if: needs.plan.outputs.member_browser_validation == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: browser-build-${{ github.run_attempt }}-web
+          name: browser-build-${{ github.run_attempt }}
           path: /tmp/browser-build/
           retention-days: 1
           if-no-files-found: error
@@ -250,101 +262,6 @@ jobs:
               grep -H . "$file"
             fi
           done
-
-  api-unit-validation:
-    needs: plan
-    if: needs.plan.outputs.api_unit_validation == 'true'
-    runs-on: ${{ needs.plan.outputs.managed_runner }}
-    timeout-minutes: 65
-    environment: gitlab-checkout
-    permissions:
-      packages: read
-    container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
-    defaults:
-      run:
-        working-directory: app-source
-        shell: bash
-    steps:
-      - name: Fetch and verify GitLab source
-        working-directory: .
-        env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
-          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
-        run: |
-          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          git check-ref-format "$SOURCE_REF"
-          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
-            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
-            exit 1
-          fi
-          mkdir app-source
-          cd app-source
-          git init --quiet
-          git remote add origin https://gitlab.com/trackgym101/gymsas.git
-          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
-          printf '::add-mask::%s\n' "$auth"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
-            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
-              '+refs/heads/develop:refs/remotes/origin/develop' \
-              '+refs/heads/main:refs/remotes/origin/main'
-          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
-          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
-            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
-            exit 1
-          }
-          git checkout --quiet --detach "$SOURCE_SHA"
-          git update-ref refs/ci/history/develop refs/remotes/origin/develop
-          git update-ref refs/ci/history/main refs/remotes/origin/main
-          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
-      - name: Locate pnpm store
-        id: pnpm-store
-        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages
-        id: pnpm-cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-          restore-keys: |
-            pnpm-v4-${{ runner.arch }}-
-            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
-      - name: Install pinned dependencies
-        run: |
-          test "$(node --version)" = v24.18.0
-          test "$(pnpm --version)" = 11.15.0
-          pnpm install --frozen-lockfile
-      - name: Prune unreferenced pnpm store entries on cache miss
-        if: steps.pnpm-cache.outputs.cache-hit != 'true'
-        run: pnpm store prune
-      - name: Validate API units and build
-        run: |
-          pnpm lint:api
-          pnpm typecheck:api
-          pnpm test:api
-          pnpm build:api
-      - name: Package browser build
-        env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
-        run: |
-          mkdir /tmp/browser-build
-          printf '%s\n' "$SOURCE_SHA" > /tmp/browser-build/source-sha
-          tar -czf /tmp/browser-build/output.tar.gz apps/api/dist
-          (cd /tmp/browser-build && sha256sum output.tar.gz > output.sha256)
-      - name: Upload browser build
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: browser-build-${{ github.run_attempt }}-api
-          path: /tmp/browser-build/
-          retention-days: 1
-          if-no-files-found: error
 
   delivery-validation:
     needs: plan
@@ -432,8 +349,8 @@ jobs:
 
   database-validation:
     needs: plan
-    if: needs.plan.outputs.database_validation == 'true'
-    runs-on: ${{ needs.plan.outputs.managed_runner }}
+    if: needs.plan.outputs.database_validation == 'true' || needs.plan.outputs.candidate_catalog == 'true'
+    runs-on: ${{ needs.plan.outputs.database_runner }}
     timeout-minutes: 65
     environment: gitlab-checkout
     permissions:
@@ -504,89 +421,17 @@ jobs:
         if: steps.pnpm-cache.outputs.cache-hit != 'true'
         run: pnpm store prune
       - name: Validate disposable PostgreSQL
+        if: needs.plan.outputs.database_validation == 'true'
         run: pnpm test:database 2>&1 | tee /tmp/isolated-acceptance.log
       - name: Upload PostgreSQL acceptance log
-        if: always()
+        if: always() && needs.plan.outputs.database_validation == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           retention-days: 7
           name: database-validation
           path: /tmp/isolated-acceptance.log
-
-  candidate-catalog:
-    needs: plan
-    if: needs.plan.outputs.candidate_catalog == 'true'
-    runs-on: ${{ needs.plan.outputs.managed_runner }}
-    timeout-minutes: 65
-    environment: gitlab-checkout
-    permissions:
-      packages: read
-    container:
-      image: ghcr.io/ega-builds/gymtrack-ci-base@sha256:0a8c36ec1f1486304b115d49b1c9c680502c600fcf6a44da43a185c004c120d0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
-    defaults:
-      run:
-        working-directory: app-source
-        shell: bash
-    steps:
-      - name: Fetch and verify GitLab source
-        working-directory: .
-        env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          GITLAB_DEPLOY_USER: ${{ secrets.GITLAB_DEPLOY_USER }}
-          GITLAB_DEPLOY_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
-        run: |
-          [[ "$SOURCE_REF" == refs/heads/* && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          git check-ref-format "$SOURCE_REF"
-          if [[ -z "$GITLAB_DEPLOY_USER" || -z "$GITLAB_DEPLOY_TOKEN" ]]; then
-            echo 'Set GITLAB_DEPLOY_USER and GITLAB_DEPLOY_TOKEN as repository Actions secrets.' >&2
-            exit 1
-          fi
-          mkdir app-source
-          cd app-source
-          git init --quiet
-          git remote add origin https://gitlab.com/trackgym101/gymsas.git
-          auth="$(printf '%s:%s' "$GITLAB_DEPLOY_USER" "$GITLAB_DEPLOY_TOKEN" | base64 -w0)"
-          printf '::add-mask::%s\n' "$auth"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-            GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-            GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false \
-            git fetch --quiet --no-tags origin "+$SOURCE_REF:refs/ci/source" \
-              '+refs/heads/develop:refs/remotes/origin/develop' \
-              '+refs/heads/main:refs/remotes/origin/main'
-          unset auth GITLAB_DEPLOY_USER GITLAB_DEPLOY_TOKEN
-          test "$(git rev-parse refs/ci/source)" = "$SOURCE_SHA" || {
-            echo 'The GitLab branch moved before checkout. Dispatch its current tip.' >&2
-            exit 1
-          }
-          git checkout --quiet --detach "$SOURCE_SHA"
-          git update-ref refs/ci/history/develop refs/remotes/origin/develop
-          git update-ref refs/ci/history/main refs/remotes/origin/main
-          printf 'GitLab checkout verified: %s\n' "$(git rev-parse HEAD)"
-      - name: Locate pnpm store
-        id: pnpm-store
-        run: printf 'path=%s\n' "$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Cache pnpm packages
-        id: pnpm-cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-v4-${{ runner.arch }}-${{ hashFiles('app-source/pnpm-lock.yaml', 'app-source/package.json', 'app-source/pnpm-workspace.yaml') }}
-          restore-keys: |
-            pnpm-v4-${{ runner.arch }}-
-            pnpm-v3-refs/heads/develop-${{ runner.arch }}-
-      - name: Install pinned dependencies
-        run: |
-          test "$(node --version)" = v24.18.0
-          test "$(pnpm --version)" = 11.15.0
-          pnpm install --frozen-lockfile
-      - name: Prune unreferenced pnpm store entries on cache miss
-        if: steps.pnpm-cache.outputs.cache-hit != 'true'
-        run: pnpm store prune
       - name: Generate and verify candidate catalogs
+        if: needs.plan.outputs.candidate_catalog == 'true'
         run: |
           chown -R postgres:postgres "$PWD"
           runuser -u postgres -- node scripts/db/regenerate-candidate-catalogs.mjs
@@ -637,15 +482,28 @@ jobs:
           done
           printf 'Two generations produced identical bytes for every catalog.\n'
       - name: Upload candidate catalogs
+        if: needs.plan.outputs.candidate_catalog == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           retention-days: 7
           name: candidate-catalog
           path: app-source/scripts/db/catalogs/*.json
           if-no-files-found: error
+      - name: Report container memory and OOM counters
+        if: always()
+        working-directory: .
+        run: |
+          grep -E '^Mem(Total|Available):' /proc/meminfo
+          grep -E '^oom_kill ' /proc/vmstat || true
+          for metric in max current peak events pressure; do
+            file="/sys/fs/cgroup/memory.$metric"
+            if [[ -r "$file" ]]; then
+              grep -H . "$file"
+            fi
+          done
 
   member-browser-validation:
-    needs: [plan, web-validation, api-unit-validation]
+    needs: [plan, app-validation]
     if: needs.plan.outputs.member_browser_validation == 'true'
     runs-on: ${{ needs.plan.outputs.managed_runner }}
     timeout-minutes: 65
@@ -731,19 +589,16 @@ jobs:
       - name: Download this run's build outputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: browser-build-${{ github.run_attempt }}-*
-          path: build-outputs
+          name: browser-build-${{ github.run_attempt }}
+          path: browser-build
       - name: Restore and verify this run's build outputs
         working-directory: .
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          for component in web api; do
-            artifact="build-outputs/browser-build-$GITHUB_RUN_ATTEMPT-$component"
-            test "$(cat "$artifact/source-sha")" = "$SOURCE_SHA"
-            (cd "$artifact" && sha256sum --check output.sha256)
-            tar -xzf "$artifact/output.tar.gz" -C app-source
-          done
+          test "$(cat browser-build/source-sha)" = "$SOURCE_SHA"
+          (cd browser-build && sha256sum --check output.sha256)
+          tar -xzf browser-build/output.tar.gz -C app-source
           install -d -o postgres -g postgres /tmp/member-browser-home
           chown -R postgres:postgres app-source
           runuser -u postgres -- env -i HOME=/tmp/member-browser-home PATH="$PATH" \
@@ -880,7 +735,7 @@ jobs:
           done
 
   validation-gate:
-    needs: [plan, web-validation, api-unit-validation, delivery-validation, database-validation, candidate-catalog, member-browser-validation]
+    needs: [plan, app-validation, delivery-validation, database-validation, member-browser-validation]
     if: always() && !cancelled()
     runs-on: ubuntu-slim
     timeout-minutes: 5
