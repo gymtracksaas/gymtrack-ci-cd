@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkLiveRevision, checkPassingJobs, checkRun, statusBinding } from '../scripts/publish-gitlab-status.mjs';
+import {
+  checkLiveRevision, checkPassingJobs, checkRun, selectTargetPipelineId, statusBinding,
+} from '../scripts/publish-gitlab-status.mjs';
 import { gateJobs } from '../scripts/check-job-policy.mjs';
 
 const sourceSha = 'a'.repeat(40);
@@ -76,4 +78,16 @@ test('the publisher and the plan share one branch-name rule', () => {
     assert.throws(() => statusBinding({ ...environment, SOURCE_REF: ref }),
       /Invalid workflow or GitLab revision binding/, ref);
   }
+});
+
+test('selectTargetPipelineId attaches to active MR pipelines but ignores skipped [skip ci] pipelines', () => {
+  const canonical = {
+    id: 777, source: 'merge_request_event', sha: sourceSha, project_id: 86933795, status: 'running',
+  };
+  assert.equal(selectTargetPipelineId({ head_pipeline: canonical }, sourceSha), 777);
+  assert.equal(selectTargetPipelineId({ head_pipeline: { ...canonical, status: 'skipped' } }, sourceSha), null);
+  assert.equal(selectTargetPipelineId({ head_pipeline: { ...canonical, source: 'push' } }, sourceSha), null);
+  assert.equal(selectTargetPipelineId({ head_pipeline: { ...canonical, sha: workflowSha } }, sourceSha), null);
+  assert.equal(selectTargetPipelineId({ head_pipeline: { ...canonical, project_id: 1 } }, sourceSha), null);
+  assert.equal(selectTargetPipelineId(null, sourceSha), null);
 });

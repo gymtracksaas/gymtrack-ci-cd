@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import {
   databaseRunnerFor, jobPolicy, managedRunnerFor, sourceBranchPattern, validationPlan,
 } from './validation-plan.mjs';
 
 const {
   SOURCE_REF, SOURCE_SHA, VALIDATION_PROFILE, BROWSER_SHARDS, REPORT_STATUS,
-  RUNNER_PROVIDER = 'avrea', GITHUB_OUTPUT,
+  RUNNER_PROVIDER = 'avrea', GITHUB_OUTPUT, PLAN_POLICY_FILE,
 } = process.env;
 const git = (...args) => execFileSync('git', args, {
   cwd: 'app-source', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
@@ -54,3 +54,12 @@ const output = {
   ...Object.fromEntries(Object.entries(policy).map(([job, run]) => [job.replaceAll('-', '_'), run])),
 };
 appendFileSync(GITHUB_OUTPUT, Object.entries(output).map(([name, value]) => `${name}=${value}\n`).join(''));
+if (PLAN_POLICY_FILE) {
+  writeFileSync(PLAN_POLICY_FILE, `${JSON.stringify({
+    source_ref: SOURCE_REF,
+    source_sha: SOURCE_SHA,
+    validation_profile: VALIDATION_PROFILE,
+    browser_shards: BROWSER_SHARDS,
+    policy: { plan: true, ...policy },
+  }, null, 2)}\n`);
+}

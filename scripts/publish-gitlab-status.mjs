@@ -99,7 +99,7 @@ export function checkPassingJobs(receipt, policy, binding) {
   if (conclusions['validation-gate'] !== 'success') throw new Error('GitHub validation gate did not pass');
 }
 
-async function api(url, headers, body) {
+export async function api(url, headers, body) {
   const response = await fetch(url, {
     headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
@@ -108,6 +108,30 @@ async function api(url, headers, body) {
   });
   if (!response.ok) throw new Error(`${url.origin}${url.pathname}: HTTP ${response.status}`);
   return response.json();
+}
+
+export function selectTargetPipelineId(mr, sourceSha) {
+  const canonical = mr?.head_pipeline;
+  return canonical?.source === 'merge_request_event' &&
+    canonical.sha === sourceSha &&
+    canonical.project_id === project &&
+    canonical.status !== 'skipped'
+    ? canonical.id
+    : null;
+}
+
+export async function publishCommitStatus({ gitlab, binding, state, mr }) {
+  const { sourceBranch, sourceSha, runId } = binding;
+  const pipelineId = selectTargetPipelineId(mr, sourceSha);
+  const posted = await gitlab(`statuses/${sourceSha}`, {
+    state,
+    name: 'Blacksmith / Gymtrack validation',
+    target_url: `https://github.com/${repository}/actions/runs/${runId}`,
+    description: state === 'success' ? 'Verified full validation' : 'Required validation failed',
+    ...(pipelineId ? { pipeline_id: pipelineId } : { ref: sourceBranch }),
+  });
+  if (posted.sha !== sourceSha || posted.status !== state) throw new Error('Unexpected GitLab status');
+  return posted;
 }
 
 async function publish(env) {
@@ -140,17 +164,7 @@ async function publish(env) {
     iid ? gitlab(`merge_requests/${iid}`) : null,
   ]);
   checkLiveRevision(branch, mr, binding);
-  const canonical = mr?.head_pipeline;
-  const pipelineId = canonical?.source === 'merge_request_event' && canonical.sha === sourceSha &&
-    canonical.project_id === project ? canonical.id : null;
-  const posted = await gitlab(`statuses/${sourceSha}`, {
-    state,
-    name: 'Blacksmith / Gymtrack validation',
-    target_url: `https://github.com/${repository}/actions/runs/${runId}`,
-    description: state === 'success' ? 'Verified full validation' : 'Required validation failed',
-    ...(pipelineId ? { pipeline_id: pipelineId } : { ref: sourceBranch }),
-  });
-  if (posted.sha !== sourceSha || posted.status !== state) throw new Error('Unexpected GitLab status');
+  await publishCommitStatus({ gitlab, binding, state, mr });
   console.log(`Published ${state} for GitLab revision ${sourceSha}.`);
 }
 

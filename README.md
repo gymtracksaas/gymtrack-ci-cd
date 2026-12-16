@@ -50,6 +50,8 @@ After the parallel runs pass, add `GITLAB_STATUS_TOKEN` as a repository Actions 
 
 Once both providers have passed parity and GitLab's merge enforcement is verified, enable status reporting in the webhook template. Update the application repository's evidence command and MR template to reference the Actions run and its exact checkout SHA. Switch off the CircleCI trigger only after those changes are reviewed and the GitLab gate works on a live MR. Keep GitLab's **Pipelines must succeed** setting enabled and skipped pipelines disallowed. For rollback, re-enable the CircleCI trigger before disabling the Blacksmith webhook.
 
+When a full `workflow_dispatch` validation run already passed with `report_status=false` (for example on a Draft MR before DEV SQL application) and the MR is later marked Ready on the exact same SHA, dispatch `.github/workflows/publish-verified-status.yml` with `run_id` and `merge_request_iid`. It runs on `ubuntu-slim` inside `gitlab-status-publisher`, re-verifies the target run's trusted `plan-policy-1` artifact, job inventory, `validation-gate`, and live Ready MR revision, and publishes `Blacksmith / Gymtrack validation` without re-running managed validation jobs.
+
 ## References
 
 - [Blacksmith quickstart](https://docs.blacksmith.sh/introduction/quickstart)

@@ -172,6 +172,30 @@ class WorkflowInventoryTest(unittest.TestCase):
         verify = step("validation-gate", "Verify every Member browser test passed exactly once")
         self.assertIn("member-browser-shard-1/expected-ids.json", verify["run"])
 
+    def test_plan_uploads_trusted_policy_and_republisher_stays_isolated(self):
+        plan_step = step("plan", "Compute full-MR validation plan")
+        self.assertEqual(plan_step["env"]["PLAN_POLICY_FILE"], "/tmp/plan-policy.json")
+        upload = step("plan", "Upload trusted validation plan")
+        self.assertEqual(upload["uses"], "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
+        self.assertEqual(upload["with"]["name"], "plan-policy-${{ github.run_attempt }}")
+        self.assertEqual(upload["with"]["path"], "/tmp/plan-policy.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
+        repub_path = ROOT / ".github/workflows/publish-verified-status.yml"
+        repub_doc = yaml.safe_load(repub_path.read_text())
+        repub_dispatch = next(value for key, value in repub_doc.items() if key is True or key == "on")["workflow_dispatch"]
+        self.assertEqual(set(repub_dispatch["inputs"]), {"run_id", "merge_request_iid"})
+        repub_job = repub_doc["jobs"]["publish-verified-status"]
+        self.assertEqual(repub_job["runs-on"], "ubuntu-slim")
+        self.assertEqual(repub_job["environment"], "gitlab-status-publisher")
+        self.assertEqual(repub_job["permissions"], {"actions": "read", "contents": "read"})
+        self.assertIn("github.ref == 'refs/heads/main'", repub_job["if"])
+        self.assertIn("vars.GITLAB_STATUS_CUTOVER == 'enabled'", repub_job["if"])
+        download = next(item for item in repub_job["steps"] if item.get("name") == "Download trusted validation plan")
+        self.assertEqual(download["uses"], "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093")
+        self.assertEqual(download["with"]["name"], "plan-policy-1")
+        self.assertEqual(download["with"]["run-id"], "${{ inputs.run_id }}")
+
 
 if __name__ == "__main__":
     unittest.main()

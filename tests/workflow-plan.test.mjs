@@ -318,3 +318,25 @@ test('the output file carries one line per declared workflow output', () => {
     assert.equal(new Set(written).size, written.length);
   });
 });
+
+test('PLAN_POLICY_FILE records the trusted full-MR plan artifact payload', () => {
+  withRepository(['docs/ci-cd.md'], {}, (repo) => {
+    const planFile = join(repo.root, 'plan-policy.json');
+    const { status, stderr } = feature(repo, { PLAN_POLICY_FILE: planFile });
+    assert.equal(status, 0, stderr);
+    const saved = JSON.parse(readFileSync(planFile, 'utf8'));
+    assert.deepEqual(saved, {
+      source_ref: 'refs/heads/feature/sample',
+      source_sha: repo.sha,
+      validation_profile: 'full',
+      browser_shards: '4',
+      policy: {
+        plan: true,
+        'app-validation': false,
+        'delivery-validation': true,
+        'database-validation': false,
+        'member-browser-validation': false,
+      },
+    });
+  });
+});
