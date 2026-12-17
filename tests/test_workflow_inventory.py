@@ -47,9 +47,20 @@ class WorkflowInventoryTest(unittest.TestCase):
         self.assertEqual(provider["options"], ["avrea", "blacksmith"])
         plan_step = step("plan", "Compute full-MR validation plan")
         self.assertEqual(plan_step["env"]["RUNNER_PROVIDER"], "${{ inputs.runner_provider }}")
+        self.assertEqual(plan_step["env"]["RUN_BROWSER"], "${{ inputs.run_browser }}")
         for name in ("managed_runner", "database_runner", "runner_provider", "develop_cache_write",
                      "app_validation", "api_e2e_validation"):
             self.assertIn(name, JOBS["plan"]["outputs"])
+
+    def test_browser_opt_in_defaults_off_and_is_available_to_full_runs(self):
+        browser = DISPATCH["inputs"]["run_browser"]
+        self.assertEqual(browser["type"], "choice")
+        self.assertEqual(browser["default"], "false")
+        self.assertEqual(browser["options"], ["false", "true"])
+
+    def test_e2e_lint_and_typecheck_run_in_delivery_validation(self):
+        validate = step("delivery-validation", "Validate E2E lint and types")
+        self.assertEqual(validate["run"], "pnpm lint:e2e && pnpm typecheck:e2e")
 
     def test_only_the_heavy_jobs_use_the_managed_runners(self):
         managed = [name for name, job in JOBS.items() if job.get("runs-on") == MANAGED_RUNNER]

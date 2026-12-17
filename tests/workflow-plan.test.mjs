@@ -66,6 +66,7 @@ const feature = (repo, overrides = {}) => run(repo, {
   SOURCE_SHA: repo.sha,
   VALIDATION_PROFILE: 'full',
   BROWSER_SHARDS: '4',
+  RUN_BROWSER: 'false',
   REPORT_STATUS: 'false',
   ...overrides,
 });
@@ -153,12 +154,36 @@ test('a docs-only feature diff skips every managed job but keeps the API HTTP de
 
 test('a catalog-scoped diff adds the candidate catalog to the full profile', () => {
   withRepository(['supabase/migrations/20261213000000_example.sql'], {}, (repo) => {
-    const { status, stderr, outputs } = feature(repo);
+    const { status, stderr, outputs } = feature(repo, { RUN_BROWSER: 'true' });
     assert.equal(status, 0, stderr);
     const policy = assertFullContract(outputs, { base: repo.base });
     for (const job of managedJobs) assert.equal(policy[job], true, job);
     assert.equal(outputs.api_e2e_validation, 'true');
     assert.equal(outputs.candidate_catalog, 'true');
+  });
+});
+
+test('feature branches skip browser shards by default and only run them when requested and required by the diff', () => {
+  withRepository(['apps/api/src/members/members.controller.ts'], {}, (repo) => {
+    const defaultRun = feature(repo);
+    assert.equal(defaultRun.status, 0, defaultRun.stderr);
+    const defaultPolicy = assertFullContract(defaultRun.outputs, { base: repo.base });
+    assert.equal(defaultPolicy['app-validation'], true);
+    assert.equal(defaultPolicy['member-browser-validation'], false);
+    assert.equal(defaultRun.outputs.member_browser_validation, 'false');
+
+    const optedIn = feature(repo, { RUN_BROWSER: 'true' });
+    assert.equal(optedIn.status, 0, optedIn.stderr);
+    const optedInPolicy = assertFullContract(optedIn.outputs, { base: repo.base });
+    assert.equal(optedInPolicy['member-browser-validation'], true);
+    assert.equal(optedIn.outputs.member_browser_validation, 'true');
+  });
+
+  withRepository(['docs/ci-cd.md'], {}, (repo) => {
+    const { status, stderr, outputs } = feature(repo, { RUN_BROWSER: 'true' });
+    assert.equal(status, 0, stderr);
+    const policy = assertFullContract(outputs, { base: repo.base });
+    assert.equal(policy['member-browser-validation'], false);
   });
 });
 
@@ -229,6 +254,8 @@ test('unsupported profiles, shard counts, report settings, and reserved branches
       [{ BROWSER_SHARDS: '3' }, /Unsupported validation profile/],
       [{ BROWSER_SHARDS: '0' }, /Unsupported validation profile/],
       [{ BROWSER_SHARDS: undefined }, /Unsupported validation profile/],
+      [{ RUN_BROWSER: 'yes' }, /Unsupported validation profile/],
+      [{ RUN_BROWSER: '' }, /Unsupported validation profile/],
       [{ SOURCE_REF: 'refs/heads/develop', VALIDATION_PROFILE: 'shared', REPORT_STATUS: 'true' },
         /legacy shared profile/],
       [{ SOURCE_REF: 'refs/heads/develop', VALIDATION_PROFILE: 'shared', BROWSER_SHARDS: '2' },
@@ -291,7 +318,7 @@ test('ordinary dotted and underscored branch names still plan as feature work', 
 
 test('an unavailable merge base selects every managed job and reports no base evidence', () => {
   withRepository(['docs/ci-cd.md'], { develop: false }, (repo) => {
-    const { status, stderr, outputs } = feature(repo);
+    const { status, stderr, outputs } = feature(repo, { RUN_BROWSER: 'true' });
     assert.equal(status, 0, stderr);
     const policy = JSON.parse(outputs.policy);
     for (const job of managedJobs) assert.equal(policy[job], true, job);

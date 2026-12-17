@@ -5,16 +5,17 @@ import {
 } from './validation-plan.mjs';
 
 const {
-  SOURCE_REF, SOURCE_SHA, VALIDATION_PROFILE, BROWSER_SHARDS, REPORT_STATUS,
-  RUNNER_PROVIDER = 'avrea', GITHUB_OUTPUT, PLAN_POLICY_FILE,
+  SOURCE_REF, SOURCE_SHA, VALIDATION_PROFILE, BROWSER_SHARDS, RUN_BROWSER = 'false',
+  REPORT_STATUS, RUNNER_PROVIDER = 'avrea', GITHUB_OUTPUT, PLAN_POLICY_FILE,
 } = process.env;
 const git = (...args) => execFileSync('git', args, {
   cwd: 'app-source', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
 });
 if (!SOURCE_REF?.startsWith('refs/heads/') || !/^[0-9a-f]{40}$/.test(SOURCE_SHA) ||
     git('rev-parse', 'HEAD').toString().trim() !== SOURCE_SHA) throw new Error('GitLab revision mismatch');
-if (!['full', 'shared'].includes(VALIDATION_PROFILE) || !['2', '4'].includes(BROWSER_SHARDS)) {
-  throw new Error('Unsupported validation profile or shard count');
+if (!['full', 'shared'].includes(VALIDATION_PROFILE) || !['2', '4'].includes(BROWSER_SHARDS) ||
+    !['true', 'false'].includes(RUN_BROWSER)) {
+  throw new Error('Unsupported validation profile, shard count, or browser opt-in');
 }
 const sourceBranch = SOURCE_REF.slice('refs/heads/'.length);
 if (!sourceBranchPattern.test(sourceBranch)) throw new Error('Unsupported source branch');
@@ -33,10 +34,15 @@ try {
   console.log('Diff unavailable; select all required checks.');
 }
 const plan = validationPlan({ sourceBranch, baseShas, rawDiff });
+const protectedBranch = sourceBranch === 'develop' || sourceBranch === 'main';
+const existingRunBrowser = plan.browser;
+const runBrowser = protectedBranch || (existingRunBrowser && RUN_BROWSER === 'true');
 const managedRunner = managedRunnerFor(RUNNER_PROVIDER);
 const databaseRunner = databaseRunnerFor(RUNNER_PROVIDER);
 const full = VALIDATION_PROFILE === 'full';
-const policy = jobPolicy({ ...plan, delivery: full, catalog: full && plan.catalog });
+const policy = jobPolicy({
+  ...plan, browser: existingRunBrowser && runBrowser, delivery: full, catalog: full && plan.catalog,
+});
 const output = {
   policy: JSON.stringify(policy),
   shards: JSON.stringify(Array.from({ length: Number(BROWSER_SHARDS) }, (_, index) => index + 1)),

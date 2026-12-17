@@ -22,6 +22,14 @@ on:
         default: '4'
         type: choice
         options: ['2', '4']
+      run_browser:
+        description: "Run Playwright member-browser-validation shards"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
       report_status:
         description: Publish the validation status to GitLab after cutover approval
         default: false
@@ -124,6 +132,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           BROWSER_SHARDS: ${{ inputs.browser_shards }}
+          RUN_BROWSER: ${{ inputs.run_browser }}
           REPORT_STATUS: ${{ inputs.report_status }}
           RUNNER_PROVIDER: ${{ inputs.runner_provider }}
           PLAN_POLICY_FILE: /tmp/plan-policy.json
@@ -351,6 +360,8 @@ jobs:
           pnpm check:contract
           pnpm test:delivery
           node scripts/db/check-history.mjs --prefetched develop main
+      - name: Validate E2E lint and types
+        run: pnpm lint:e2e && pnpm typecheck:e2e
       - name: Validate API HTTP
         if: needs.plan.outputs.api_e2e_validation == 'true'
         run: pnpm test:e2e:api
